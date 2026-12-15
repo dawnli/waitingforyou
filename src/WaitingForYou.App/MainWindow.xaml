@@ -26,6 +26,7 @@
                     BorderThickness="1"
                     ToolTip="{Binding FullTimeTooltip}"
                     MouseLeftButtonDown="TaskCard_MouseLeftButtonDown"
+                    MouseLeftButtonUp="TaskCard_MouseLeftButtonUp"
                     Cursor="Hand">
                 <Grid>
                     <Grid.ColumnDefinitions>

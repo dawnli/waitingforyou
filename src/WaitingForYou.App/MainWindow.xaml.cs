@@ -12,6 +12,7 @@ public partial class MainWindow : Window
     private readonly MainViewModel _viewModel;
     private readonly SettingsStore _settingsStore;
     private bool _hasInitializedPosition;
+    private string? _pressedCardKey;
 
     public MainWindow(MainViewModel viewModel, SettingsStore settingsStore)
     {
@@ -157,10 +158,29 @@ public partial class MainWindow : Window
     {
         if (e.OriginalSource is DependencyObject source && HasAncestorButton(source))
         {
+            _pressedCardKey = null;
             return;
         }
 
-        if (e.ClickCount == 1 && sender is FrameworkElement { DataContext: TaskCardViewModel card })
+        if (sender is FrameworkElement { DataContext: TaskCardViewModel card })
+        {
+            _pressedCardKey = card.Key;
+            e.Handled = true;
+        }
+    }
+
+    private void TaskCard_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        var pressedKey = _pressedCardKey;
+        _pressedCardKey = null;
+
+        if (e.OriginalSource is DependencyObject source && HasAncestorButton(source))
+        {
+            return;
+        }
+
+        if (sender is FrameworkElement { DataContext: TaskCardViewModel card } &&
+            string.Equals(pressedKey, card.Key, StringComparison.OrdinalIgnoreCase))
         {
             _viewModel.FocusTaskCommand.Execute(card);
             e.Handled = true;

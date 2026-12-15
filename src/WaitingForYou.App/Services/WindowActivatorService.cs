@@ -9,17 +9,56 @@ public sealed record TaskNavigationResult(bool Succeeded, string? FeedbackMessag
 
 public sealed class WindowActivatorService
 {
-    private const int SwRestore = 9;
+    private const int SwShowMaximized = 3;
     private const int SwShow = 5;
+    private const int SwRestore = 9;
+    private const int WpfRestoreToMaximized = 0x0002;
 
     private const uint InputKeyboard = 1;
     private const uint KeyEventFKeyUp = 0x0002;
     private const uint KeyEventFUnicode = 0x0004;
-    private const ushort VkControl = 0x11;
+    private const ushort VkLButton = 0x01;
     private const ushort VkReturn = 0x0D;
+    private const ushort VkShift = 0x10;
+    private const ushort VkControl = 0x11;
+    private const ushort VkMenu = 0x12; // Alt
+    private const ushort VkLControl = 0xA2;
+    private const ushort VkLWin = 0x5B;
+    private const ushort VkRWin = 0x5C;
     private const ushort VkKeyK = 0x4B;
 
+    private const uint MapVkToVsc = 0;
+
+    private readonly SemaphoreSlim _navGate = new(1, 1);
+
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PointStruct
+    {
+        public int X;
+        public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RectStruct
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowPlacement
+    {
+        public int Length;
+        public int Flags;
+        public int ShowCmd;
+        public PointStruct PtMinPosition;
+        public PointStruct PtMaxPosition;
+        public RectStruct RcNormalPosition;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Input
@@ -87,25 +126,44 @@ public sealed class WindowActivatorService
     private static extern bool IsIconic(IntPtr hWnd);
 
     [DllImport("user32.dll")]
+    private static extern bool GetWindowPlacement(IntPtr hWnd, ref WindowPlacement lpwndpl);
+
+    [DllImport("user32.dll")]
     private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
 
     [DllImport("user32.dll")]
-    private static extern bool BringWindowToTop(IntPtr hWnd);
+    private static extern short GetAsyncKeyState(int vKey);
+
+    [DllImport("user32.dll")]
+    private static extern uint MapVirtualKey(uint uCode, uint uMapType);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint nInputs, Input[] pInputs, int cbSize);
 
-    public Task<TaskNavigationResult> NavigateToTaskAsync(AgentTaskItem task, bool autoLocateAntigravity)
+    public async Task<TaskNavigationResult> NavigateToTaskAsync(AgentTaskItem task, bool autoLocateAntigravity)
     {
-        return task.Agent switch
+        // Guard against overlapping rapid clicks / double-clicks causing concurrent SendInput or focus races.
+        if (!await _navGate.WaitAsync(0))
         {
-            AgentKind.Codex => NavigateToCodexTaskAsync(task),
-            AgentKind.Antigravity => NavigateToAntigravityTaskAsync(task, autoLocateAntigravity),
-            _ => Task.FromResult(new TaskNavigationResult(TryActivateAgentWindow(task)))
-        };
+            return new TaskNavigationResult(true);
+        }
+
+        try
+        {
+            return task.Agent switch
+            {
+                AgentKind.Codex => await NavigateToCodexTaskAsync(task),
+                AgentKind.Antigravity => await NavigateToAntigravityTaskAsync(task, autoLocateAntigravity),
+                _ => new TaskNavigationResult(TryActivateAgentWindow(task))
+            };
+        }
+        finally
+        {
+            _navGate.Release();
+        }
     }
 
     private async Task<TaskNavigationResult> NavigateToCodexTaskAsync(AgentTaskItem task)
@@ -139,45 +197,53 @@ public sealed class WindowActivatorService
 
         if (agyWindows.Count == 0)
         {
-            // Antigravity Desktop is not open yet; launch via registered antigravity:// protocol.
             var launched = TryLaunchUri("antigravity://");
             return new TaskNavigationResult(
                 launched,
                 launched ? "已启动 Antigravity 窗口" : "未找到正在运行的 Antigravity 窗口");
         }
 
+        // Wait briefly for the physical mouse button release so focus handoff never clicks through to titlebars.
+        await WaitForInputIdleAsync(timeoutMs: 250);
+
         // Tier 1: If an Antigravity window ALREADY displays this exact conversation in its title, just focus it.
         var exactMatch = agyWindows.FirstOrDefault(w => WindowTitleMatchesTask(w.Title, task));
         if (exactMatch is not null)
         {
-            BringToForeground(exactMatch.Handle);
+            BringToForegroundPreservingBounds(exactMatch.Handle);
             return new TaskNavigationResult(true);
         }
 
-        // Pick the best Antigravity window and bring it to foreground.
         var target = agyWindows
             .OrderByDescending(w => ScoreCandidate(w, task))
             .First();
 
-        BringToForeground(target.Handle);
+        BringToForegroundPreservingBounds(target.Handle);
 
         if (!autoLocateAntigravity || !HasUsableSearchQuery(task.Title))
         {
             return new TaskNavigationResult(true);
         }
 
-        // Wait until Antigravity truly owns foreground focus before sending Ctrl+K so we never type into another app.
         var becameForeground = await WaitForForegroundAsync(target.Handle, timeoutMs: 450);
         if (!becameForeground)
         {
             return new TaskNavigationResult(true, "已唤起 Antigravity 窗口");
         }
 
+        // Wait until no user modifier/mouse keys are held before sending Ctrl+K.
+        await WaitForInputIdleAsync(timeoutMs: 300);
+
         // Tier 2: Use Antigravity's official Ctrl+K conversation search + Unicode SendInput (does not touch clipboard).
         await Task.Run(async () =>
         {
-            SendCtrlKey(VkKeyK);
-            await Task.Delay(200);
+            if (GetForegroundWindow() != target.Handle)
+            {
+                return;
+            }
+
+            await SendCtrlKeySpacedAsync(VkKeyK);
+            await Task.Delay(220);
 
             if (GetForegroundWindow() != target.Handle)
             {
@@ -193,7 +259,7 @@ public sealed class WindowActivatorService
                 return;
             }
 
-            SendVirtualKey(VkReturn);
+            await SendVirtualKeySpacedAsync(VkReturn);
         });
 
         return new TaskNavigationResult(true);
@@ -218,7 +284,7 @@ public sealed class WindowActivatorService
             return false;
         }
 
-        return BringToForeground(scored.Window.Handle);
+        return BringToForegroundPreservingBounds(scored.Window.Handle);
     }
 
     private static bool WindowTitleMatchesTask(string windowTitle, AgentTaskItem task)
@@ -228,7 +294,6 @@ public sealed class WindowActivatorService
             return false;
         }
 
-        // Antigravity window titles truncate long conversation names with "...".
         var cleanWinTitle = windowTitle.Trim().TrimEnd('.', '…').Trim();
         if (cleanWinTitle.Length < 6)
         {
@@ -275,6 +340,30 @@ public sealed class WindowActivatorService
         return GetForegroundWindow() == targetHwnd;
     }
 
+    private static async Task WaitForInputIdleAsync(int timeoutMs)
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < timeoutMs)
+        {
+            if (!IsAnyBlockingKeyDown())
+            {
+                return;
+            }
+
+            await Task.Delay(20);
+        }
+    }
+
+    private static bool IsAnyBlockingKeyDown() =>
+        IsKeyDown(VkLButton) ||
+        IsKeyDown(VkControl) ||
+        IsKeyDown(VkShift) ||
+        IsKeyDown(VkMenu) ||
+        IsKeyDown(VkLWin) ||
+        IsKeyDown(VkRWin);
+
+    private static bool IsKeyDown(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
+
     private static bool TryLaunchUri(string uri)
     {
         try
@@ -292,26 +381,44 @@ public sealed class WindowActivatorService
         }
     }
 
-    private static void SendCtrlKey(ushort virtualKey)
+    private static async Task SendCtrlKeySpacedAsync(ushort virtualKey)
     {
-        var inputs = new[]
-        {
-            MakeVirtualKeyInput(VkControl, keyUp: false),
-            MakeVirtualKeyInput(virtualKey, keyUp: false),
-            MakeVirtualKeyInput(virtualKey, keyUp: true),
-            MakeVirtualKeyInput(VkControl, keyUp: true)
-        };
-        _ = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>());
+        SendSingleKey(VkLControl, keyUp: false);
+        await Task.Delay(20);
+        SendSingleKey(virtualKey, keyUp: false);
+        await Task.Delay(20);
+        SendSingleKey(virtualKey, keyUp: true);
+        await Task.Delay(20);
+        SendSingleKey(VkLControl, keyUp: true);
     }
 
-    private static void SendVirtualKey(ushort virtualKey)
+    private static async Task SendVirtualKeySpacedAsync(ushort virtualKey)
     {
-        var inputs = new[]
+        SendSingleKey(virtualKey, keyUp: false);
+        await Task.Delay(20);
+        SendSingleKey(virtualKey, keyUp: true);
+    }
+
+    private static void SendSingleKey(ushort vk, bool keyUp)
+    {
+        var scan = (ushort)MapVirtualKey(vk, MapVkToVsc);
+        var input = new Input[]
         {
-            MakeVirtualKeyInput(virtualKey, keyUp: false),
-            MakeVirtualKeyInput(virtualKey, keyUp: true)
+            new()
+            {
+                Type = InputKeyboard,
+                U = new InputUnion
+                {
+                    Ki = new KeyboardInput
+                    {
+                        WVk = vk,
+                        WScan = scan,
+                        DwFlags = keyUp ? KeyEventFKeyUp : 0
+                    }
+                }
+            }
         };
-        _ = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>());
+        _ = SendInput(1, input, Marshal.SizeOf<Input>());
     }
 
     private static void SendUnicodeText(string text)
@@ -354,20 +461,6 @@ public sealed class WindowActivatorService
 
         _ = SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf<Input>());
     }
-
-    private static Input MakeVirtualKeyInput(ushort vk, bool keyUp) => new()
-    {
-        Type = InputKeyboard,
-        U = new InputUnion
-        {
-            Ki = new KeyboardInput
-            {
-                WVk = vk,
-                WScan = 0,
-                DwFlags = keyUp ? KeyEventFKeyUp : 0
-            }
-        }
-    };
 
     private static int ScoreCandidate(WindowCandidate window, AgentTaskItem task)
     {
@@ -422,7 +515,12 @@ public sealed class WindowActivatorService
         return score;
     }
 
-    private static bool BringToForeground(IntPtr hWnd)
+    /// <summary>
+    /// Brings a window to foreground WITHOUT disturbing its maximized/normal bounds.
+    /// Avoids calling ShowWindow on already-visible non-minimized windows (which can unmaximize
+    /// frameless Electron apps) and honors WPF_RESTORETOMAXIMIZED when un-minimizing.
+    /// </summary>
+    private static bool BringToForegroundPreservingBounds(IntPtr hWnd)
     {
         if (hWnd == IntPtr.Zero)
         {
@@ -431,14 +529,16 @@ public sealed class WindowActivatorService
 
         if (IsIconic(hWnd))
         {
-            ShowWindow(hWnd, SwRestore);
+            var placement = new WindowPlacement { Length = Marshal.SizeOf<WindowPlacement>() };
+            var shouldMaximize = GetWindowPlacement(hWnd, ref placement) &&
+                                 (placement.Flags & WpfRestoreToMaximized) != 0;
+            ShowWindow(hWnd, shouldMaximize ? SwShowMaximized : SwRestore);
         }
-        else
+        else if (!IsWindowVisible(hWnd))
         {
             ShowWindow(hWnd, SwShow);
         }
 
-        BringWindowToTop(hWnd);
         return SetForegroundWindow(hWnd);
     }
 
