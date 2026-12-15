@@ -5,12 +5,65 @@ using WaitingForYou.Core.Models;
 
 namespace WaitingForYou.App.Services;
 
+public sealed record TaskNavigationResult(bool Succeeded, string? FeedbackMessage = null);
+
 public sealed class WindowActivatorService
 {
     private const int SwRestore = 9;
     private const int SwShow = 5;
 
+    private const uint InputKeyboard = 1;
+    private const uint KeyEventFKeyUp = 0x0002;
+    private const uint KeyEventFUnicode = 0x0004;
+    private const ushort VkControl = 0x11;
+    private const ushort VkReturn = 0x0D;
+    private const ushort VkKeyK = 0x4B;
+
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Input
+    {
+        public uint Type;
+        public InputUnion U;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    private struct InputUnion
+    {
+        [FieldOffset(0)] public MouseInput Mi;
+        [FieldOffset(0)] public KeyboardInput Ki;
+        [FieldOffset(0)] public HardwareInput Hi;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MouseInput
+    {
+        public int Dx;
+        public int Dy;
+        public uint MouseData;
+        public uint DwFlags;
+        public uint Time;
+        public IntPtr DwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KeyboardInput
+    {
+        public ushort WVk;
+        public ushort WScan;
+        public uint DwFlags;
+        public uint Time;
+        public IntPtr DwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct HardwareInput
+    {
+        public uint UMsg;
+        public ushort WParamL;
+        public ushort WParamH;
+    }
 
     [DllImport("user32.dll")]
     private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
@@ -28,6 +81,9 @@ public sealed class WindowActivatorService
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
     [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
     private static extern bool IsIconic(IntPtr hWnd);
 
     [DllImport("user32.dll")]
@@ -38,6 +94,110 @@ public sealed class WindowActivatorService
 
     [DllImport("user32.dll")]
     private static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint SendInput(uint nInputs, Input[] pInputs, int cbSize);
+
+    public Task<TaskNavigationResult> NavigateToTaskAsync(AgentTaskItem task, bool autoLocateAntigravity)
+    {
+        return task.Agent switch
+        {
+            AgentKind.Codex => NavigateToCodexTaskAsync(task),
+            AgentKind.Antigravity => NavigateToAntigravityTaskAsync(task, autoLocateAntigravity),
+            _ => Task.FromResult(new TaskNavigationResult(TryActivateAgentWindow(task)))
+        };
+    }
+
+    private async Task<TaskNavigationResult> NavigateToCodexTaskAsync(AgentTaskItem task)
+    {
+        var deepLinkOpened = false;
+        if (!string.IsNullOrWhiteSpace(task.TaskId))
+        {
+            deepLinkOpened = TryLaunchUri($"codex://threads/{Uri.EscapeDataString(task.TaskId)}");
+        }
+
+        if (deepLinkOpened)
+        {
+            // Give Codex Desktop (OpenAI.Codex / ChatGPT.exe) a brief moment to accept the route, then foreground it.
+            await Task.Delay(180);
+            TryActivateAgentWindow(task);
+            return new TaskNavigationResult(true);
+        }
+
+        var focused = TryActivateAgentWindow(task);
+        return new TaskNavigationResult(
+            focused,
+            focused ? null : "未找到正在运行的 Codex 窗口或 codex:// 协议");
+    }
+
+    private async Task<TaskNavigationResult> NavigateToAntigravityTaskAsync(AgentTaskItem task, bool autoLocateAntigravity)
+    {
+        var candidates = EnumerateVisibleWindows();
+        var agyWindows = candidates
+            .Where(w => w.ProcessName.Contains("antigravity", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        if (agyWindows.Count == 0)
+        {
+            // Antigravity Desktop is not open yet; launch via registered antigravity:// protocol.
+            var launched = TryLaunchUri("antigravity://");
+            return new TaskNavigationResult(
+                launched,
+                launched ? "已启动 Antigravity 窗口" : "未找到正在运行的 Antigravity 窗口");
+        }
+
+        // Tier 1: If an Antigravity window ALREADY displays this exact conversation in its title, just focus it.
+        var exactMatch = agyWindows.FirstOrDefault(w => WindowTitleMatchesTask(w.Title, task));
+        if (exactMatch is not null)
+        {
+            BringToForeground(exactMatch.Handle);
+            return new TaskNavigationResult(true);
+        }
+
+        // Pick the best Antigravity window and bring it to foreground.
+        var target = agyWindows
+            .OrderByDescending(w => ScoreCandidate(w, task))
+            .First();
+
+        BringToForeground(target.Handle);
+
+        if (!autoLocateAntigravity || !HasUsableSearchQuery(task.Title))
+        {
+            return new TaskNavigationResult(true);
+        }
+
+        // Wait until Antigravity truly owns foreground focus before sending Ctrl+K so we never type into another app.
+        var becameForeground = await WaitForForegroundAsync(target.Handle, timeoutMs: 450);
+        if (!becameForeground)
+        {
+            return new TaskNavigationResult(true, "已唤起 Antigravity 窗口");
+        }
+
+        // Tier 2: Use Antigravity's official Ctrl+K conversation search + Unicode SendInput (does not touch clipboard).
+        await Task.Run(async () =>
+        {
+            SendCtrlKey(VkKeyK);
+            await Task.Delay(200);
+
+            if (GetForegroundWindow() != target.Handle)
+            {
+                return;
+            }
+
+            var query = BuildSearchQuery(task.Title);
+            SendUnicodeText(query);
+            await Task.Delay(280);
+
+            if (GetForegroundWindow() != target.Handle)
+            {
+                return;
+            }
+
+            SendVirtualKey(VkReturn);
+        });
+
+        return new TaskNavigationResult(true);
+    }
 
     public bool TryActivateAgentWindow(AgentTaskItem task)
     {
@@ -61,6 +221,154 @@ public sealed class WindowActivatorService
         return BringToForeground(scored.Window.Handle);
     }
 
+    private static bool WindowTitleMatchesTask(string windowTitle, AgentTaskItem task)
+    {
+        if (string.IsNullOrWhiteSpace(windowTitle) || string.IsNullOrWhiteSpace(task.Title))
+        {
+            return false;
+        }
+
+        // Antigravity window titles truncate long conversation names with "...".
+        var cleanWinTitle = windowTitle.Trim().TrimEnd('.', '…').Trim();
+        if (cleanWinTitle.Length < 6)
+        {
+            return false;
+        }
+
+        var probeLen = Math.Min(18, Math.Min(cleanWinTitle.Length, task.Title.Length));
+        var probe = task.Title[..probeLen].Trim();
+        return probe.Length >= 4 &&
+               (cleanWinTitle.Contains(probe, StringComparison.OrdinalIgnoreCase) ||
+                task.Title.StartsWith(cleanWinTitle, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool HasUsableSearchQuery(string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            return false;
+        }
+
+        var trimmed = title.Trim();
+        return trimmed.Length >= 3 && !trimmed.StartsWith("会话 ", StringComparison.Ordinal);
+    }
+
+    private static string BuildSearchQuery(string title)
+    {
+        var trimmed = title.Trim().TrimEnd('…').Trim();
+        return trimmed.Length <= 48 ? trimmed : trimmed[..48].Trim();
+    }
+
+    private static async Task<bool> WaitForForegroundAsync(IntPtr targetHwnd, int timeoutMs)
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < timeoutMs)
+        {
+            if (GetForegroundWindow() == targetHwnd)
+            {
+                return true;
+            }
+
+            await Task.Delay(25);
+        }
+
+        return GetForegroundWindow() == targetHwnd;
+    }
+
+    private static bool TryLaunchUri(string uri)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = uri,
+                UseShellExecute = true
+            });
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void SendCtrlKey(ushort virtualKey)
+    {
+        var inputs = new[]
+        {
+            MakeVirtualKeyInput(VkControl, keyUp: false),
+            MakeVirtualKeyInput(virtualKey, keyUp: false),
+            MakeVirtualKeyInput(virtualKey, keyUp: true),
+            MakeVirtualKeyInput(VkControl, keyUp: true)
+        };
+        _ = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>());
+    }
+
+    private static void SendVirtualKey(ushort virtualKey)
+    {
+        var inputs = new[]
+        {
+            MakeVirtualKeyInput(virtualKey, keyUp: false),
+            MakeVirtualKeyInput(virtualKey, keyUp: true)
+        };
+        _ = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>());
+    }
+
+    private static void SendUnicodeText(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return;
+        }
+
+        var inputs = new List<Input>(text.Length * 2);
+        foreach (var ch in text)
+        {
+            inputs.Add(new Input
+            {
+                Type = InputKeyboard,
+                U = new InputUnion
+                {
+                    Ki = new KeyboardInput
+                    {
+                        WVk = 0,
+                        WScan = ch,
+                        DwFlags = KeyEventFUnicode
+                    }
+                }
+            });
+            inputs.Add(new Input
+            {
+                Type = InputKeyboard,
+                U = new InputUnion
+                {
+                    Ki = new KeyboardInput
+                    {
+                        WVk = 0,
+                        WScan = ch,
+                        DwFlags = KeyEventFUnicode | KeyEventFKeyUp
+                    }
+                }
+            });
+        }
+
+        _ = SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf<Input>());
+    }
+
+    private static Input MakeVirtualKeyInput(ushort vk, bool keyUp) => new()
+    {
+        Type = InputKeyboard,
+        U = new InputUnion
+        {
+            Ki = new KeyboardInput
+            {
+                WVk = vk,
+                WScan = 0,
+                DwFlags = keyUp ? KeyEventFKeyUp : 0
+            }
+        }
+    };
+
     private static int ScoreCandidate(WindowCandidate window, AgentTaskItem task)
     {
         var proc = window.ProcessName;
@@ -74,7 +382,9 @@ public sealed class WindowActivatorService
         var isAgentProcess = task.Agent switch
         {
             AgentKind.Antigravity => proc.Contains("antigravity", StringComparison.OrdinalIgnoreCase),
+            // Note: OpenAI.Codex Windows Desktop App runs as ChatGPT.exe / codex.
             AgentKind.Codex => proc.Contains("codex", StringComparison.OrdinalIgnoreCase) ||
+                               proc.Equals("ChatGPT", StringComparison.OrdinalIgnoreCase) ||
                                title.Contains("Codex", StringComparison.OrdinalIgnoreCase),
             _ => false
         };

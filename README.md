@@ -26,7 +26,9 @@
 - **双模式采集（免配置直连 + Hook 零延迟增强）**：
   - **开箱即用只读直连**：不修改任何 Agent 安装文件，只读查询本地状态库与日志尾部（带文件变更缓存和 `Pooling=False`，绝不锁库）。
   - **原生 Hook 实时增强**：内置 `WaitingForYou.Hook.exe` 与图形化一键安装，可安全合并写入 `~/.gemini/config/hooks.json`（及可选 `~/.codex/hooks.json`），精确捕获 Antigravity `Stop` 终止原因与错误详情。
-- **多 Agent 过滤与窗口唤起**：支持 `全部 / Antigravity / Codex` 过滤；双击任务卡片（或点击 `↗`）自动将对应的 Antigravity / Codex 窗口前置唤起。
+- **多 Agent 过滤与点击直达任务**：支持 `全部 / Antigravity / Codex` 过滤；单击任务卡片（或点击 `↗`）即可直达对应任务：
+  - **Codex**：通过原生 `codex://threads/<threadId>` 深度链接直接打开对应线程并置前窗口。
+  - **Antigravity**：若已有对应标题窗口则直接置前，否则置前 Antigravity 窗口并通过官方 `Ctrl+K` 会话搜索自动定位目标会话（全程不污染剪贴板，可在设置中开关）。
 - **原生系统托盘**：托盘图标自带实时状态色点（红 > 琥珀 > 蓝 > 绿），支持隐藏到托盘、置顶切换、开机自启动、透明度与回溯窗口调节。
 - **隐私与安全**：100% 本地运行、零遥测、绝不修改 `~/.codex/config.toml`。
 

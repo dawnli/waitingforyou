@@ -1,5 +1,7 @@
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using WaitingForYou.App.ViewModels;
 using WaitingForYou.Core.Storage;
 
@@ -153,10 +155,31 @@ public partial class MainWindow : Window
 
     private void TaskCard_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-        if (e.ClickCount == 2 && sender is FrameworkElement { DataContext: TaskCardViewModel card })
+        if (e.OriginalSource is DependencyObject source && HasAncestorButton(source))
+        {
+            return;
+        }
+
+        if (e.ClickCount == 1 && sender is FrameworkElement { DataContext: TaskCardViewModel card })
         {
             _viewModel.FocusTaskCommand.Execute(card);
             e.Handled = true;
         }
+    }
+
+    private static bool HasAncestorButton(DependencyObject current)
+    {
+        var node = current;
+        while (node is not null)
+        {
+            if (node is System.Windows.Controls.Primitives.ButtonBase)
+            {
+                return true;
+            }
+
+            node = VisualTreeHelper.GetParent(node);
+        }
+
+        return false;
     }
 }

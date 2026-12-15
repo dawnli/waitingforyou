@@ -37,6 +37,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private int _lookbackHours;
     private string _agentFilter;
     private bool _markViewedOnFocus;
+    private bool _autoLocateAntigravityConversation;
     private bool _startWithWindows;
 
     private int _failedCount;
@@ -90,6 +91,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         _lookbackHours = settings.LookbackHours;
         _agentFilter = settings.AgentFilter;
         _markViewedOnFocus = settings.MarkViewedOnFocus;
+        _autoLocateAntigravityConversation = settings.AutoLocateAntigravityConversation;
         _startWithWindows = autoStart.IsEnabled() || settings.StartWithWindows;
 
         ToggleCollapseCommand = new RelayCommand(() => IsCollapsed = !IsCollapsed);
@@ -133,16 +135,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         {
             if (p is TaskCardViewModel card)
             {
-                var focused = _windowActivator.TryActivateAgentWindow(card.Model);
-                if (MarkViewedOnFocus && card.CanMarkViewed)
-                {
-                    _aggregator.MarkTaskViewed(card.Model);
-                }
-
-                if (!focused)
-                {
-                    SetStatusMessage($"未找到正在运行的 {card.AgentBadgeText} 窗口");
-                }
+                _ = NavigateToCardAsync(card);
             }
         });
         ToggleAntigravityHookCommand = new RelayCommand(ToggleAntigravityHook);
@@ -263,6 +256,19 @@ public sealed class MainViewModel : INotifyPropertyChanged
             if (SetField(ref _markViewedOnFocus, value))
             {
                 _settings.MarkViewedOnFocus = value;
+                _settingsStore.Save(_settings);
+            }
+        }
+    }
+
+    public bool AutoLocateAntigravityConversation
+    {
+        get => _autoLocateAntigravityConversation;
+        set
+        {
+            if (SetField(ref _autoLocateAntigravityConversation, value))
+            {
+                _settings.AutoLocateAntigravityConversation = value;
                 _settingsStore.Save(_settings);
             }
         }
@@ -421,6 +427,24 @@ public sealed class MainViewModel : INotifyPropertyChanged
         var status = _hookInstaller.GetStatus();
         AntigravityHookInstalled = status.AntigravityInstalled;
         CodexHookInstalled = status.CodexInstalled;
+    }
+
+    private async Task NavigateToCardAsync(TaskCardViewModel card)
+    {
+        var result = await _windowActivator.NavigateToTaskAsync(card.Model, AutoLocateAntigravityConversation);
+        if (MarkViewedOnFocus && card.CanMarkViewed)
+        {
+            _aggregator.MarkTaskViewed(card.Model);
+        }
+
+        if (!string.IsNullOrWhiteSpace(result.FeedbackMessage))
+        {
+            SetStatusMessage(result.FeedbackMessage);
+        }
+        else if (!result.Succeeded)
+        {
+            SetStatusMessage($"未找到正在运行的 {card.AgentBadgeText} 窗口");
+        }
     }
 
     private void ToggleAntigravityHook()

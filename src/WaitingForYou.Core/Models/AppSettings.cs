@@ -13,6 +13,7 @@ public sealed class AppSettings
     public int PollIntervalMs { get; set; } = 1500;
     public string AgentFilter { get; set; } = "all";
     public bool MarkViewedOnFocus { get; set; } = false;
+    public bool AutoLocateAntigravityConversation { get; set; } = true;
     public bool StartWithWindows { get; set; } = false;
 
     public double? WindowLeft { get; set; }

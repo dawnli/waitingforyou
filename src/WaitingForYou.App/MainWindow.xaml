@@ -113,7 +113,7 @@
                         <Button Style="{StaticResource IconBtn}"
                                 Content="↗"
                                 FontSize="12.5"
-                                ToolTip="唤起对应 Agent 窗口"
+                                ToolTip="跳转到对应任务会话"
                                 Command="{Binding DataContext.FocusTaskCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                 CommandParameter="{Binding}" />
                     </StackPanel>
@@ -365,6 +365,10 @@
                                   IsChecked="{Binding AlwaysOnTop, Mode=TwoWay}"
                                   Margin="0,0,0,6" />
                         <CheckBox Style="{StaticResource DarkCheckBox}"
+                                  Content="跳转 Antigravity 时自动定位具体会话 (Ctrl+K)"
+                                  IsChecked="{Binding AutoLocateAntigravityConversation, Mode=TwoWay}"
+                                  Margin="0,0,0,6" />
+                        <CheckBox Style="{StaticResource DarkCheckBox}"
                                   Content="点击跳转窗口时自动标记已查看"
                                   IsChecked="{Binding MarkViewedOnFocus, Mode=TwoWay}"
                                   Margin="0,0,0,6" />
@@ -494,7 +498,7 @@
                                Foreground="{StaticResource TextMuted}"
                                FontSize="10.5" />
                     <TextBlock DockPanel.Dock="Right"
-                               Text="双击卡片跳转 · ✓ 标为已查看"
+                               Text="点击卡片直达任务 · ✓ 标为已查看"
                                Foreground="{StaticResource TextMuted}"
                                FontSize="10.5" />
                 </DockPanel>
