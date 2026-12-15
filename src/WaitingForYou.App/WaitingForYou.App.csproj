@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RootNamespace>WaitingForYou.App</RootNamespace>
+    <AssemblyName>WaitingForYou.App</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\WaitingForYou.Core\WaitingForYou.Core.csproj" />
+    <ProjectReference Include="..\WaitingForYou.Hook\WaitingForYou.Hook.csproj" />
+  </ItemGroup>
+</Project>

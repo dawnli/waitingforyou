@@ -1,0 +1,12 @@
+<Project>
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <Deterministic>true</Deterministic>
+    <Version>0.1.0</Version>
+    <Authors>dawnli</Authors>
+    <Product>WaitingForYou</Product>
+    <Description>Lightweight Windows floating dashboard summarizing live AI coding agent tasks (Antigravity &amp; Codex) by priority: Failed -> Completed Unviewed -> Working.</Description>
+  </PropertyGroup>
+</Project>

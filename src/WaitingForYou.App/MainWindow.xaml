@@ -1,0 +1,559 @@
+<Window x:Class="WaitingForYou.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="clr-namespace:WaitingForYou.App.ViewModels"
+        Title="WaitingForYou"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        ResizeMode="NoResize"
+        SizeToContent="WidthAndHeight"
+        ShowInTaskbar="False"
+        Topmost="{Binding AlwaysOnTop}"
+        Opacity="{Binding WindowOpacity}"
+        FontFamily="Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI"
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="ClearType">
+
+    <Window.Resources>
+        <!-- Reusable Task Card Template -->
+        <DataTemplate x:Key="TaskCardTemplate" DataType="{x:Type vm:TaskCardViewModel}">
+            <Border x:Name="CardBorder"
+                    Margin="0,0,0,7"
+                    CornerRadius="9"
+                    Background="{StaticResource CardBg}"
+                    BorderBrush="{StaticResource SubtleBorder}"
+                    BorderThickness="1"
+                    ToolTip="{Binding FullTimeTooltip}"
+                    MouseLeftButtonDown="TaskCard_MouseLeftButtonDown"
+                    Cursor="Hand">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="3.5" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Left priority accent bar -->
+                    <Border Grid.Column="0"
+                            Background="{Binding AccentBrush}"
+                            CornerRadius="9,0,0,9" />
+
+                    <!-- Card body -->
+                    <StackPanel Grid.Column="1" Margin="10,8,6,8">
+                        <!-- Metadata Row -->
+                        <DockPanel LastChildFill="False" Margin="0,0,0,4">
+                            <Border DockPanel.Dock="Left"
+                                    Background="{Binding AgentBadgeBackground}"
+                                    CornerRadius="4"
+                                    Padding="5,1.5"
+                                    Margin="0,0,6,0">
+                                <TextBlock Text="{Binding AgentBadgeText}"
+                                           Foreground="{Binding AgentBadgeForeground}"
+                                           FontSize="10.5"
+                                           FontWeight="SemiBold" />
+                            </Border>
+
+                            <Border DockPanel.Dock="Left"
+                                    Visibility="{Binding HasWorkspace, Converter={StaticResource BoolToVis}}"
+                                    Background="#18FFFFFF"
+                                    CornerRadius="4"
+                                    Padding="5,1.5"
+                                    Margin="0,0,6,0"
+                                    MaxWidth="132">
+                                <TextBlock Text="{Binding WorkspaceName}"
+                                           Foreground="{StaticResource TextSecondary}"
+                                           FontSize="10.5"
+                                           TextTrimming="CharacterEllipsis" />
+                            </Border>
+
+                            <TextBlock DockPanel.Dock="Right"
+                                       Text="{Binding RelativeTimeText}"
+                                       Foreground="{StaticResource TextMuted}"
+                                       FontSize="10.5"
+                                       VerticalAlignment="Center" />
+                        </DockPanel>
+
+                        <!-- Task Title -->
+                        <TextBlock Text="{Binding Title}"
+                                   Foreground="{StaticResource TextPrimary}"
+                                   FontSize="12.5"
+                                   FontWeight="Medium"
+                                   TextWrapping="Wrap"
+                                   MaxHeight="36"
+                                   TextTrimming="CharacterEllipsis"
+                                   LineHeight="17.5" />
+
+                        <!-- Optional Detail / Error -->
+                        <TextBlock Text="{Binding Detail}"
+                                   Visibility="{Binding HasDetail, Converter={StaticResource BoolToVis}}"
+                                   Foreground="{Binding DetailForeground}"
+                                   FontSize="11"
+                                   Margin="0,3,0,0"
+                                   TextWrapping="Wrap"
+                                   MaxHeight="32"
+                                   TextTrimming="CharacterEllipsis"
+                                   LineHeight="15" />
+                    </StackPanel>
+
+                    <!-- Quick Action Buttons -->
+                    <StackPanel Grid.Column="2"
+                                Orientation="Vertical"
+                                VerticalAlignment="Center"
+                                Margin="0,4,6,4">
+                        <Button Style="{StaticResource IconBtn}"
+                                Content="✓"
+                                FontWeight="Bold"
+                                Foreground="#FF34D399"
+                                ToolTip="标记为已查看（立即移除）"
+                                Visibility="{Binding CanMarkViewed, Converter={StaticResource BoolToVis}}"
+                                Command="{Binding DataContext.MarkTaskViewedCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                CommandParameter="{Binding}"
+                                Margin="0,0,0,2" />
+                        <Button Style="{StaticResource IconBtn}"
+                                Content="↗"
+                                FontSize="12.5"
+                                ToolTip="唤起对应 Agent 窗口"
+                                Command="{Binding DataContext.FocusTaskCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                CommandParameter="{Binding}" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+            <DataTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter TargetName="CardBorder" Property="Background" Value="{StaticResource CardHoverBg}" />
+                    <Setter TargetName="CardBorder" Property="BorderBrush" Value="#36FFFFFF" />
+                </Trigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+    </Window.Resources>
+
+    <Grid>
+        <!-- ==================== EXPANDED FLOATING BOARD (DEFAULT) ==================== -->
+        <Border x:Name="ExpandedShell"
+                Visibility="{Binding IsExpanded, Converter={StaticResource BoolToVis}}"
+                Width="372"
+                Margin="12"
+                CornerRadius="14"
+                Background="{StaticResource SurfaceBg}"
+                BorderBrush="{StaticResource SurfaceBorder}"
+                BorderThickness="1">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="22" ShadowDepth="6" Opacity="0.55" Color="#FF020617" />
+            </Border.Effect>
+
+            <StackPanel>
+                <!-- Header Bar (Draggable) -->
+                <DockPanel Background="Transparent"
+                           MouseLeftButtonDown="DragArea_MouseLeftButtonDown"
+                           Margin="13,11,9,8"
+                           LastChildFill="True">
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                        <Button Style="{StaticResource IconBtn}"
+                                Content="✓"
+                                Foreground="#FF34D399"
+                                FontWeight="Bold"
+                                ToolTip="全部标为已查看"
+                                Visibility="{Binding HasPendingToClear, Converter={StaticResource BoolToVis}}"
+                                Command="{Binding MarkAllViewedCommand}" />
+                        <Button Style="{StaticResource IconBtn}"
+                                Content="↻"
+                                FontSize="13.5"
+                                ToolTip="立即刷新"
+                                Command="{Binding RefreshCommand}" />
+                        <Button Style="{StaticResource IconBtn}"
+                                Content="⚙"
+                                FontSize="13"
+                                ToolTip="设置与 Hook 接入"
+                                Command="{Binding ToggleSettingsCommand}" />
+                        <Button Style="{StaticResource IconBtn}"
+                                Content="—"
+                                FontSize="11.5"
+                                ToolTip="折叠为角落胶囊"
+                                Command="{Binding ToggleCollapseCommand}" />
+                        <Button Style="{StaticResource IconBtn}"
+                                Content="×"
+                                FontSize="15"
+                                ToolTip="隐藏到系统托盘"
+                                Command="{Binding HideToTrayCommand}" />
+                    </StackPanel>
+
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Ellipse Width="9"
+                                 Height="9"
+                                 Fill="{Binding PrimaryStatusDotBrush}"
+                                 Margin="0,1,8,0" />
+                        <TextBlock Text="WaitingForYou"
+                                   Foreground="{StaticResource TextPrimary}"
+                                   FontSize="13.5"
+                                   FontWeight="SemiBold"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
+                </DockPanel>
+
+                <!-- 3-Tier Priority Summary Strip: Failed -> CompletedUnviewed -> Working -->
+                <Grid Margin="12,0,12,8" MouseLeftButtonDown="DragArea_MouseLeftButtonDown">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="6" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="6" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <!-- 1. 任务发起失败 -->
+                    <Border Grid.Column="0" Background="{StaticResource FailedBg}" CornerRadius="8" Padding="8,5">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Right"
+                                       Text="{Binding FailedCount}"
+                                       Foreground="{StaticResource FailedColor}"
+                                       FontSize="13.5"
+                                       FontWeight="Bold"
+                                       VerticalAlignment="Center" />
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Ellipse Width="6" Height="6" Fill="{StaticResource FailedColor}" Margin="0,0,5,0" />
+                                <TextBlock Text="发起失败"
+                                           Foreground="#FFFECDD3"
+                                           FontSize="11"
+                                           VerticalAlignment="Center" />
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+
+                    <!-- 2. 已完成待查看 -->
+                    <Border Grid.Column="2" Background="{StaticResource CompletedBg}" CornerRadius="8" Padding="8,5">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Right"
+                                       Text="{Binding CompletedUnviewedCount}"
+                                       Foreground="{StaticResource CompletedColor}"
+                                       FontSize="13.5"
+                                       FontWeight="Bold"
+                                       VerticalAlignment="Center" />
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Ellipse Width="6" Height="6" Fill="{StaticResource CompletedColor}" Margin="0,0,5,0" />
+                                <TextBlock Text="待查看"
+                                           Foreground="#FFFDE68A"
+                                           FontSize="11"
+                                           VerticalAlignment="Center" />
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+
+                    <!-- 3. 工作中 -->
+                    <Border Grid.Column="4" Background="{StaticResource WorkingBg}" CornerRadius="8" Padding="8,5">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Right"
+                                       Text="{Binding WorkingCount}"
+                                       Foreground="{StaticResource WorkingColor}"
+                                       FontSize="13.5"
+                                       FontWeight="Bold"
+                                       VerticalAlignment="Center" />
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Ellipse Width="6" Height="6" Fill="{StaticResource WorkingColor}" Margin="0,0,5,0" />
+                                <TextBlock Text="工作中"
+                                           Foreground="#FFBAE6FD"
+                                           FontSize="11"
+                                           VerticalAlignment="Center" />
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+                </Grid>
+
+                <!-- Filter & Live Agent Indicators -->
+                <DockPanel Margin="12,0,12,8" LastChildFill="False">
+                    <Border DockPanel.Dock="Left"
+                            Background="#14FFFFFF"
+                            CornerRadius="7"
+                            Padding="2">
+                        <StackPanel Orientation="Horizontal">
+                            <Button Style="{StaticResource PillBtn}"
+                                    Content="全部"
+                                    Tag="{Binding IsFilterAll}"
+                                    Command="{Binding SetFilterCommand}"
+                                    CommandParameter="all" />
+                            <Button Style="{StaticResource PillBtn}"
+                                    Content="Antigravity"
+                                    Tag="{Binding IsFilterAntigravity}"
+                                    Command="{Binding SetFilterCommand}"
+                                    CommandParameter="antigravity" />
+                            <Button Style="{StaticResource PillBtn}"
+                                    Content="Codex"
+                                    Tag="{Binding IsFilterCodex}"
+                                    Command="{Binding SetFilterCommand}"
+                                    CommandParameter="codex" />
+                        </StackPanel>
+                    </Border>
+
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Ellipse Width="6" Height="6" Fill="{Binding AntigravityDotBrush}" Margin="0,0,4,0" />
+                        <TextBlock Text="AGY" Foreground="{StaticResource TextMuted}" FontSize="10.5" Margin="0,0,9,0" />
+                        <Ellipse Width="6" Height="6" Fill="{Binding CodexDotBrush}" Margin="0,0,4,0" />
+                        <TextBlock Text="Codex" Foreground="{StaticResource TextMuted}" FontSize="10.5" />
+                    </StackPanel>
+                </DockPanel>
+
+                <!-- Transient Status Toast -->
+                <Border Visibility="{Binding HasStatusMessage, Converter={StaticResource BoolToVis}}"
+                        Margin="12,0,12,8"
+                        Padding="9,5"
+                        CornerRadius="7"
+                        Background="#286366F1"
+                        BorderBrush="#44818CF8"
+                        BorderThickness="1">
+                    <TextBlock Text="{Binding StatusMessage}"
+                               Foreground="#FFE0E7FF"
+                               FontSize="11.5"
+                               TextWrapping="Wrap" />
+                </Border>
+
+                <!-- Collapsible Inline Settings Drawer -->
+                <Border Visibility="{Binding IsSettingsOpen, Converter={StaticResource BoolToVis}}"
+                        Margin="12,0,12,9"
+                        Padding="11,10"
+                        CornerRadius="10"
+                        Background="{StaticResource SurfaceElevatedBg}"
+                        BorderBrush="{StaticResource SubtleBorder}"
+                        BorderThickness="1">
+                    <StackPanel>
+                        <TextBlock Text="偏好设置与 Agent 接入"
+                                   Foreground="{StaticResource TextPrimary}"
+                                   FontSize="12"
+                                   FontWeight="SemiBold"
+                                   Margin="0,0,0,8" />
+
+                        <!-- Lookback Window -->
+                        <DockPanel Margin="0,0,0,8">
+                            <TextBlock DockPanel.Dock="Left"
+                                       Text="待查看回溯"
+                                       Foreground="{StaticResource TextSecondary}"
+                                       FontSize="11.5"
+                                       VerticalAlignment="Center" />
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
+                                <Button Style="{StaticResource PillBtn}" Content="6h" Tag="{Binding IsLookback6}" Command="{Binding SetLookbackCommand}" CommandParameter="6" />
+                                <Button Style="{StaticResource PillBtn}" Content="24h" Tag="{Binding IsLookback24}" Command="{Binding SetLookbackCommand}" CommandParameter="24" />
+                                <Button Style="{StaticResource PillBtn}" Content="72h" Tag="{Binding IsLookback72}" Command="{Binding SetLookbackCommand}" CommandParameter="72" />
+                                <Button Style="{StaticResource PillBtn}" Content="7天" Tag="{Binding IsLookback168}" Command="{Binding SetLookbackCommand}" CommandParameter="168" />
+                            </StackPanel>
+                        </DockPanel>
+
+                        <!-- Opacity -->
+                        <DockPanel Margin="0,0,0,8">
+                            <TextBlock DockPanel.Dock="Left"
+                                       Text="浮窗透明度"
+                                       Foreground="{StaticResource TextSecondary}"
+                                       FontSize="11.5"
+                                       VerticalAlignment="Center"
+                                       Margin="0,0,10,0" />
+                            <TextBlock DockPanel.Dock="Right"
+                                       Text="{Binding OpacityPercentText}"
+                                       Foreground="{StaticResource TextSecondary}"
+                                       FontSize="11"
+                                       Width="34"
+                                       TextAlignment="Right"
+                                       VerticalAlignment="Center" />
+                            <Slider Minimum="0.65"
+                                    Maximum="1.0"
+                                    SmallChange="0.02"
+                                    LargeChange="0.05"
+                                    Value="{Binding WindowOpacity, Mode=TwoWay}"
+                                    VerticalAlignment="Center" />
+                        </DockPanel>
+
+                        <!-- Toggles -->
+                        <CheckBox Style="{StaticResource DarkCheckBox}"
+                                  Content="始终置顶显示"
+                                  IsChecked="{Binding AlwaysOnTop, Mode=TwoWay}"
+                                  Margin="0,0,0,6" />
+                        <CheckBox Style="{StaticResource DarkCheckBox}"
+                                  Content="点击跳转窗口时自动标记已查看"
+                                  IsChecked="{Binding MarkViewedOnFocus, Mode=TwoWay}"
+                                  Margin="0,0,0,6" />
+                        <CheckBox Style="{StaticResource DarkCheckBox}"
+                                  Content="开机自动启动 WaitingForYou"
+                                  IsChecked="{Binding StartWithWindows, Mode=TwoWay}"
+                                  Margin="0,0,0,10" />
+
+                        <Border Height="1" Background="{StaticResource SubtleBorder}" Margin="0,0,0,9" />
+
+                        <!-- Antigravity Hook Row -->
+                        <DockPanel Margin="0,0,0,7">
+                            <Button DockPanel.Dock="Right"
+                                    Style="{StaticResource ActionPillBtn}"
+                                    Content="{Binding AntigravityHookButtonText}"
+                                    Command="{Binding ToggleAntigravityHookCommand}" />
+                            <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
+                                <TextBlock Text="Antigravity 全局 Hook" Foreground="{StaticResource TextPrimary}" FontSize="11.5" FontWeight="Medium" />
+                                <TextBlock Text="{Binding AntigravityHookStatusText}" Foreground="{StaticResource TextMuted}" FontSize="10.5" />
+                            </StackPanel>
+                        </DockPanel>
+
+                        <!-- Codex Hook Row -->
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right"
+                                    Style="{StaticResource ActionPillBtn}"
+                                    Content="{Binding CodexHookButtonText}"
+                                    Command="{Binding ToggleCodexHookCommand}" />
+                            <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
+                                <TextBlock Text="Codex 生命周期 Hook" Foreground="{StaticResource TextPrimary}" FontSize="11.5" FontWeight="Medium" />
+                                <TextBlock Text="{Binding CodexHookStatusText}" Foreground="{StaticResource TextMuted}" FontSize="10.5" />
+                            </StackPanel>
+                        </DockPanel>
+                    </StackPanel>
+                </Border>
+
+                <Border Height="1" Background="{StaticResource SubtleBorder}" Margin="12,0,12,8" />
+
+                <!-- Categorized Task List (Strictly Ordered: Failed -> CompletedUnviewed -> Working) -->
+                <ScrollViewer VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled"
+                              MaxHeight="450"
+                              Padding="12,0,10,2">
+                    <StackPanel>
+                        <!-- SECTION 1: 任务发起失败 -->
+                        <StackPanel Visibility="{Binding HasFailed, Converter={StaticResource BoolToVis}}" Margin="0,0,0,6">
+                            <DockPanel Margin="2,0,2,6">
+                                <Border DockPanel.Dock="Right" Background="{StaticResource FailedBg}" CornerRadius="9" Padding="7,1">
+                                    <TextBlock Text="{Binding FailedCount}" Foreground="{StaticResource FailedColor}" FontSize="10.5" FontWeight="Bold" />
+                                </Border>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Ellipse Width="7" Height="7" Fill="{StaticResource FailedColor}" Margin="0,0,6,0" />
+                                    <TextBlock Text="任务发起失败" Foreground="{StaticResource FailedColor}" FontSize="12" FontWeight="SemiBold" />
+                                </StackPanel>
+                            </DockPanel>
+                            <ItemsControl ItemsSource="{Binding FailedTasks}" ItemTemplate="{StaticResource TaskCardTemplate}" />
+                        </StackPanel>
+
+                        <!-- SECTION 2: 已完成待查看 -->
+                        <StackPanel Visibility="{Binding HasCompletedUnviewed, Converter={StaticResource BoolToVis}}" Margin="0,0,0,6">
+                            <DockPanel Margin="2,0,2,6">
+                                <Border DockPanel.Dock="Right" Background="{StaticResource CompletedBg}" CornerRadius="9" Padding="7,1">
+                                    <TextBlock Text="{Binding CompletedUnviewedCount}" Foreground="{StaticResource CompletedColor}" FontSize="10.5" FontWeight="Bold" />
+                                </Border>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Ellipse Width="7" Height="7" Fill="{StaticResource CompletedColor}" Margin="0,0,6,0" />
+                                    <TextBlock Text="已完成待查看" Foreground="{StaticResource CompletedColor}" FontSize="12" FontWeight="SemiBold" />
+                                </StackPanel>
+                            </DockPanel>
+                            <ItemsControl ItemsSource="{Binding CompletedUnviewedTasks}" ItemTemplate="{StaticResource TaskCardTemplate}" />
+                        </StackPanel>
+
+                        <!-- SECTION 3: 工作中 -->
+                        <StackPanel Visibility="{Binding HasWorking, Converter={StaticResource BoolToVis}}" Margin="0,0,0,4">
+                            <DockPanel Margin="2,0,2,6">
+                                <Border DockPanel.Dock="Right" Background="{StaticResource WorkingBg}" CornerRadius="9" Padding="7,1">
+                                    <TextBlock Text="{Binding WorkingCount}" Foreground="{StaticResource WorkingColor}" FontSize="10.5" FontWeight="Bold" />
+                                </Border>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Ellipse Width="7" Height="7" Fill="{StaticResource WorkingColor}" Margin="0,0,6,0" />
+                                    <TextBlock Text="工作中" Foreground="{StaticResource WorkingColor}" FontSize="12" FontWeight="SemiBold" />
+                                </StackPanel>
+                            </DockPanel>
+                            <ItemsControl ItemsSource="{Binding WorkingTasks}" ItemTemplate="{StaticResource TaskCardTemplate}" />
+                        </StackPanel>
+
+                        <!-- Calm Empty State -->
+                        <StackPanel Visibility="{Binding IsAllEmpty, Converter={StaticResource BoolToVis}}"
+                                    HorizontalAlignment="Center"
+                                    Margin="12,22,12,24">
+                            <Border Width="36"
+                                    Height="36"
+                                    CornerRadius="18"
+                                    Background="#1E34D399"
+                                    HorizontalAlignment="Center"
+                                    Margin="0,0,0,9">
+                                <TextBlock Text="✓"
+                                           Foreground="#FF34D399"
+                                           FontSize="17"
+                                           FontWeight="Bold"
+                                           HorizontalAlignment="Center"
+                                           VerticalAlignment="Center" />
+                            </Border>
+                            <TextBlock Text="全部清空"
+                                       Foreground="{StaticResource TextPrimary}"
+                                       FontSize="13"
+                                       FontWeight="SemiBold"
+                                       HorizontalAlignment="Center" />
+                            <TextBlock Text="当前没有失败、待查看或运行中的 AI 任务"
+                                       Foreground="{StaticResource TextSecondary}"
+                                       FontSize="11.5"
+                                       HorizontalAlignment="Center"
+                                       Margin="0,3,0,0" />
+                            <TextBlock Text="已查看的任务会自动隐藏，不记录于此"
+                                       Foreground="{StaticResource TextMuted}"
+                                       FontSize="10.5"
+                                       HorizontalAlignment="Center"
+                                       Margin="0,2,0,0" />
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- Footer Bar -->
+                <DockPanel Margin="13,4,13,10" LastChildFill="False">
+                    <TextBlock DockPanel.Dock="Left"
+                               Text="{Binding LastUpdatedText}"
+                               Foreground="{StaticResource TextMuted}"
+                               FontSize="10.5" />
+                    <TextBlock DockPanel.Dock="Right"
+                               Text="双击卡片跳转 · ✓ 标为已查看"
+                               Foreground="{StaticResource TextMuted}"
+                               FontSize="10.5" />
+                </DockPanel>
+            </StackPanel>
+        </Border>
+
+        <!-- ==================== COLLAPSED CORNER CAPSULE ==================== -->
+        <Border x:Name="CapsuleShell"
+                Visibility="{Binding IsCollapsed, Converter={StaticResource BoolToVis}}"
+                Height="40"
+                Margin="10"
+                CornerRadius="20"
+                Background="{StaticResource SurfaceBg}"
+                BorderBrush="{Binding CapsuleBorderBrush}"
+                BorderThickness="1.2"
+                Padding="12,0,7,0"
+                MouseLeftButtonDown="Capsule_MouseLeftButtonDown"
+                Cursor="Hand"
+                ToolTip="拖动移动位置 · 双击或点击右侧按钮展开三分类看板">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="16" ShadowDepth="4" Opacity="0.5" Color="#FF020617" />
+            </Border.Effect>
+
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Ellipse Width="9"
+                         Height="9"
+                         Fill="{Binding PrimaryStatusDotBrush}"
+                         Margin="0,0,9,0" />
+
+                <!-- 1. 失败 -->
+                <Border Background="{StaticResource FailedBg}" CornerRadius="9" Padding="7,2" Margin="0,0,5,0">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="失 " Foreground="#FFFECDD3" FontSize="11" />
+                        <TextBlock Text="{Binding FailedCount}" Foreground="{StaticResource FailedColor}" FontSize="11.5" FontWeight="Bold" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 2. 待查看 -->
+                <Border Background="{StaticResource CompletedBg}" CornerRadius="9" Padding="7,2" Margin="0,0,5,0">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="待 " Foreground="#FFFDE68A" FontSize="11" />
+                        <TextBlock Text="{Binding CompletedUnviewedCount}" Foreground="{StaticResource CompletedColor}" FontSize="11.5" FontWeight="Bold" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 3. 工作中 -->
+                <Border Background="{StaticResource WorkingBg}" CornerRadius="9" Padding="7,2" Margin="0,0,6,0">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="工 " Foreground="#FFBAE6FD" FontSize="11" />
+                        <TextBlock Text="{Binding WorkingCount}" Foreground="{StaticResource WorkingColor}" FontSize="11.5" FontWeight="Bold" />
+                    </StackPanel>
+                </Border>
+
+                <Button Style="{StaticResource IconBtn}"
+                        Content="⤢"
+                        FontSize="12.5"
+                        ToolTip="展开三分类看板"
+                        Command="{Binding ToggleCollapseCommand}" />
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>
