@@ -205,7 +205,7 @@ public sealed class TaskAggregatorService : IDisposable
         {
             var watcher = new FileSystemWatcher(directory, filter)
             {
-                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.CreationTime,
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.CreationTime | NotifyFilters.Size,
                 IncludeSubdirectories = false,
                 EnableRaisingEvents = true
             };

@@ -41,10 +41,17 @@ public sealed class CodexTaskProvider : IAgentTaskProvider
     {
         var results = new List<AgentTaskItem>();
         var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var excludedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         if (File.Exists(_paths.CodexDbPath))
         {
-            foreach (var row in ReadDbRows())
+            var snapshot = ReadDbSnapshot();
+            foreach (var excluded in snapshot.ExcludedIds)
+            {
+                excludedIds.Add(excluded);
+            }
+
+            foreach (var row in snapshot.Rows)
             {
                 seenIds.Add(row.ThreadId);
                 var task = EvaluateDbRow(row, context);
@@ -55,7 +62,7 @@ public sealed class CodexTaskProvider : IAgentTaskProvider
             }
         }
 
-        // Also evaluate hook-only Codex sessions not yet flushed to SQLite.
+        // Also evaluate hook-only Codex sessions not yet flushed to SQLite, excluding subagents & archived threads.
         foreach (var hook in context.HookEvents.Values)
         {
             if (!AgentKindExtensions.TryParseKey(hook.Agent, out var kind) || kind != AgentKind.Codex)
@@ -63,7 +70,9 @@ public sealed class CodexTaskProvider : IAgentTaskProvider
                 continue;
             }
 
-            if (string.IsNullOrWhiteSpace(hook.TaskId) || seenIds.Contains(hook.TaskId))
+            if (string.IsNullOrWhiteSpace(hook.TaskId) ||
+                seenIds.Contains(hook.TaskId) ||
+                excludedIds.Contains(hook.TaskId))
             {
                 continue;
             }
@@ -356,9 +365,10 @@ public sealed class CodexTaskProvider : IAgentTaskProvider
         return true;
     }
 
-    private List<DbRow> ReadDbRows()
+    private DbSnapshot ReadDbSnapshot()
     {
         var rows = new List<DbRow>();
+        var excludedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var connectionString = new SqliteConnectionStringBuilder
         {
             DataSource = _paths.CodexDbPath,
@@ -381,7 +391,7 @@ public sealed class CodexTaskProvider : IAgentTaskProvider
             var cols = GetTableColumns(conn, "threads");
             if (cols.Count == 0)
             {
-                return rows;
+                return new DbSnapshot(rows, excludedIds);
             }
 
             var hasUpdatedMs = cols.Contains("updated_at_ms");
@@ -389,6 +399,22 @@ public sealed class CodexTaskProvider : IAgentTaskProvider
             var hasPreview = cols.Contains("preview");
             var hasName = cols.Contains("name");
             var hasFirstUserMsg = cols.Contains("first_user_message");
+
+            // Track archived & subagent IDs so hook-only fallback never resurrects them.
+            using (var exclCmd = conn.CreateCommand())
+            {
+                exclCmd.CommandText = hasThreadSource
+                    ? "SELECT id FROM threads WHERE archived != 0 OR thread_source = 'subagent' OR source LIKE '{\"subagent\"%'"
+                    : "SELECT id FROM threads WHERE archived != 0 OR source LIKE '{\"subagent\"%'";
+                using var exclReader = exclCmd.ExecuteReader();
+                while (exclReader.Read())
+                {
+                    if (!exclReader.IsDBNull(0))
+                    {
+                        excludedIds.Add(exclReader.GetString(0));
+                    }
+                }
+            }
 
             var selectSql = new StringBuilder();
             selectSql.AppendLine("SELECT");
@@ -468,7 +494,7 @@ public sealed class CodexTaskProvider : IAgentTaskProvider
             // Keep resilient if Codex SQLite is busy or unavailable.
         }
 
-        return rows;
+        return new DbSnapshot(rows, excludedIds);
     }
 
     public RolloutState InspectRollout(string? rawRolloutPath)
@@ -739,6 +765,8 @@ public sealed class CodexTaskProvider : IAgentTaskProvider
 
         return text;
     }
+
+    private sealed record DbSnapshot(List<DbRow> Rows, HashSet<string> ExcludedIds);
 
     private sealed record DbRow(
         string ThreadId,

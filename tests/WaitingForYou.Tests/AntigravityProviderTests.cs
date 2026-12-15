@@ -76,6 +76,28 @@ public sealed class AntigravityProviderTests : IDisposable
                 TerminationReason = "ERROR",
                 Error = "Rate limit exceeded",
                 TimestampUtc = now.AddMinutes(-5)
+            },
+            // Subagent Stop hook MUST NOT leak into CompletedUnviewed!
+            ["antigravity:conv-child"] = new HookEventRecord
+            {
+                Agent = "antigravity",
+                TaskId = "conv-child",
+                EventName = "Stop",
+                TerminationReason = "NO_TOOL_CALL",
+                FullyIdle = true,
+                WorkspacePath = @"d:\repo\beta",
+                TimestampUtc = now.AddMinutes(-1)
+            },
+            // Brand-new subagent hook with no user input/title/annotation before DB insert MUST NOT leak!
+            ["antigravity:conv-unflushed-sub"] = new HookEventRecord
+            {
+                Agent = "antigravity",
+                TaskId = "conv-unflushed-sub",
+                EventName = "Stop",
+                TerminationReason = "NO_TOOL_CALL",
+                FullyIdle = true,
+                WorkspacePath = @"d:\repo\beta",
+                TimestampUtc = now.AddSeconds(-30)
             }
         };
 
@@ -91,6 +113,7 @@ public sealed class AntigravityProviderTests : IDisposable
         });
 
         Assert.DoesNotContain(tasks, t => t.TaskId == "conv-child");
+        Assert.DoesNotContain(tasks, t => t.TaskId == "conv-unflushed-sub");
         Assert.DoesNotContain(tasks, t => t.TaskId == "conv-viewed");
 
         Assert.Equal(AgentTaskStatus.Working, tasks.Single(t => t.TaskId == "conv-running").Status);

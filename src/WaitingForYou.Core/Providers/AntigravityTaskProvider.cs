@@ -22,6 +22,7 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
     private const int TranscriptTailBytes = 256 * 1024;
     private static readonly TimeSpan HookOnlyWorkingTimeout = TimeSpan.FromMinutes(20);
     private static readonly TimeSpan HookPrecedenceGrace = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan ViewTimestampTolerance = TimeSpan.FromSeconds(1);
 
     private static readonly HashSet<string> FailureTerminationReasons = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -56,10 +57,18 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
     {
         var results = new List<AgentTaskItem>();
         var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var subagentIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var hasDb = File.Exists(_paths.AntigravityDbPath);
 
-        if (File.Exists(_paths.AntigravityDbPath))
+        if (hasDb)
         {
-            foreach (var row in ReadDbRows())
+            var snapshot = ReadDbSnapshot();
+            foreach (var subId in snapshot.SubagentIds)
+            {
+                subagentIds.Add(subId);
+            }
+
+            foreach (var row in snapshot.TopLevelRows)
             {
                 seenIds.Add(row.ConversationId);
                 var task = EvaluateDbRow(row, context);
@@ -70,7 +79,8 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
             }
         }
 
-        // Also evaluate hook-only conversations (e.g., brand-new turn before DB flush or CLI/IDE interface)
+        // Also evaluate hook-only conversations (e.g., brand-new turn before DB flush or CLI/IDE interface),
+        // while strictly excluding subagent conversations whose hooks also hit ~/.gemini/config/hooks.json.
         foreach (var hook in context.HookEvents.Values)
         {
             if (!AgentKindExtensions.TryParseKey(hook.Agent, out var kind) || kind != AgentKind.Antigravity)
@@ -78,12 +88,14 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
                 continue;
             }
 
-            if (string.IsNullOrWhiteSpace(hook.TaskId) || seenIds.Contains(hook.TaskId))
+            if (string.IsNullOrWhiteSpace(hook.TaskId) ||
+                seenIds.Contains(hook.TaskId) ||
+                subagentIds.Contains(hook.TaskId))
             {
                 continue;
             }
 
-            var task = EvaluateHookOnly(hook, context);
+            var task = EvaluateHookOnly(hook, context, hasDb);
             if (task is not null)
             {
                 results.Add(task);
@@ -156,7 +168,8 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
         }
 
         // Strict "已查看后的任务不记录其中" check #1: Native Antigravity annotation last_user_view_time.
-        if (annotation.LastUserViewUtc.HasValue && annotation.LastUserViewUtc.Value >= effectiveTimeUtc)
+        if (annotation.LastUserViewUtc.HasValue &&
+            annotation.LastUserViewUtc.Value + ViewTimestampTolerance >= effectiveTimeUtc)
         {
             return null;
         }
@@ -266,10 +279,22 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
         };
     }
 
-    private AgentTaskItem? EvaluateHookOnly(HookEventRecord hook, TaskQueryContext context)
+    private AgentTaskItem? EvaluateHookOnly(HookEventRecord hook, TaskQueryContext context, bool hasDb)
     {
         var taskKey = hook.Key;
         var annotation = ReadAnnotation(hook.TaskId);
+
+        // Guard against brand-new subagent hooks arriving before SQLite writes parent_conversation_id:
+        // subagent hooks have no user input, no title, and no user annotation file.
+        if (hasDb &&
+            string.IsNullOrWhiteSpace(hook.LastUserInput) &&
+            string.IsNullOrWhiteSpace(hook.Title) &&
+            string.IsNullOrWhiteSpace(annotation.Title) &&
+            !annotation.LastUserViewUtc.HasValue)
+        {
+            return null;
+        }
+
         var workspacePath = TextSanitizer.NormalizeWorkspacePath(hook.WorkspacePath);
         var workspaceName = TextSanitizer.ExtractWorkspaceName(workspacePath);
         var title = TextSanitizer.CleanTitle(hook.Title ?? annotation.Title, hook.LastUserInput, hook.TaskId);
@@ -313,7 +338,8 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
             return null;
         }
 
-        if (annotation.LastUserViewUtc.HasValue && annotation.LastUserViewUtc.Value >= hook.TimestampUtc)
+        if (annotation.LastUserViewUtc.HasValue &&
+            annotation.LastUserViewUtc.Value + ViewTimestampTolerance >= hook.TimestampUtc)
         {
             return null;
         }
@@ -339,9 +365,10 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
         };
     }
 
-    private List<DbRow> ReadDbRows()
+    private DbSnapshot ReadDbSnapshot()
     {
         var rows = new List<DbRow>();
+        var subagentIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var connectionString = new SqliteConnectionStringBuilder
         {
             DataSource = _paths.AntigravityDbPath,
@@ -358,6 +385,47 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
             {
                 pragma.CommandText = "PRAGMA query_only = ON; PRAGMA busy_timeout = 800;";
                 pragma.ExecuteNonQuery();
+            }
+
+            // Collect all known subagent IDs from both conversation_summaries and conversation_parents
+            // so subagent hooks never leak into EvaluateHookOnly as standalone unviewed cards.
+            using (var subCmd = conn.CreateCommand())
+            {
+                subCmd.CommandText = "SELECT conversation_id FROM conversation_summaries WHERE parent_conversation_id != ''";
+                using var subReader = subCmd.ExecuteReader();
+                while (subReader.Read())
+                {
+                    if (!subReader.IsDBNull(0))
+                    {
+                        var subId = subReader.GetString(0);
+                        if (!string.IsNullOrWhiteSpace(subId))
+                        {
+                            subagentIds.Add(subId);
+                        }
+                    }
+                }
+            }
+
+            using (var hasParentsTable = conn.CreateCommand())
+            {
+                hasParentsTable.CommandText = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'conversation_parents' LIMIT 1";
+                if (hasParentsTable.ExecuteScalar() is not null)
+                {
+                    using var pCmd = conn.CreateCommand();
+                    pCmd.CommandText = "SELECT conversation_id FROM conversation_parents";
+                    using var pReader = pCmd.ExecuteReader();
+                    while (pReader.Read())
+                    {
+                        if (!pReader.IsDBNull(0))
+                        {
+                            var subId = pReader.GetString(0);
+                            if (!string.IsNullOrWhiteSpace(subId))
+                            {
+                                subagentIds.Add(subId);
+                            }
+                        }
+                    }
+                }
             }
 
             using var cmd = conn.CreateCommand();
@@ -383,7 +451,7 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
             while (reader.Read())
             {
                 var id = reader.IsDBNull(0) ? string.Empty : reader.GetString(0);
-                if (string.IsNullOrWhiteSpace(id))
+                if (string.IsNullOrWhiteSpace(id) || subagentIds.Contains(id))
                 {
                     continue;
                 }
@@ -417,7 +485,7 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
             // Keep resilient if DB is mid-checkpoint or unavailable.
         }
 
-        return rows;
+        return new DbSnapshot(rows, subagentIds);
     }
 
     public AnnotationInfo ReadAnnotation(string conversationId)
@@ -656,6 +724,8 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
 
         return text;
     }
+
+    private sealed record DbSnapshot(List<DbRow> TopLevelRows, HashSet<string> SubagentIds);
 
     private sealed record DbRow(
         string ConversationId,
