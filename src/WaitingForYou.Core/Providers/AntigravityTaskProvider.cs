@@ -114,10 +114,12 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
         var workspacePath = TextSanitizer.NormalizeWorkspacePath(
             !string.IsNullOrWhiteSpace(row.WorkspaceUris) ? row.WorkspaceUris : hook?.WorkspacePath);
         var workspaceName = TextSanitizer.ExtractWorkspaceName(workspacePath);
+        var rawTitle = !string.IsNullOrWhiteSpace(row.Title) ? row.Title.Trim() : annotation.Title?.Trim();
         var title = TextSanitizer.CleanTitle(
-            !string.IsNullOrWhiteSpace(row.Title) ? row.Title : annotation.Title,
+            rawTitle,
             !string.IsNullOrWhiteSpace(hook?.LastUserInput) ? hook.LastUserInput : row.Preview,
             row.ConversationId);
+        var matchHint = !string.IsNullOrWhiteSpace(rawTitle) ? rawTitle : title;
 
         var dbRunning =
             string.Equals(row.Status, "CASCADE_RUN_STATUS_RUNNING", StringComparison.OrdinalIgnoreCase) ||
@@ -151,7 +153,7 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
                 UpdatedAtUtc = effectiveUpdated,
                 StartedAtUtc = row.LastUserInputUtc ?? effectiveUpdated,
                 Source = hook is not null ? "Hook+DB" : "DB",
-                WindowMatchHint = title
+                WindowMatchHint = matchHint
             };
         }
 
@@ -203,7 +205,7 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
                     UpdatedAtUtc = effectiveTimeUtc,
                     StartedAtUtc = row.LastUserInputUtc,
                     Source = "Hook+DB",
-                    WindowMatchHint = title
+                    WindowMatchHint = matchHint
                 };
             }
 
@@ -219,7 +221,7 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
                 UpdatedAtUtc = effectiveTimeUtc,
                 StartedAtUtc = row.LastUserInputUtc,
                 Source = "Hook+DB",
-                WindowMatchHint = title
+                WindowMatchHint = matchHint
             };
         }
 
@@ -238,7 +240,7 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
                 UpdatedAtUtc = effectiveTimeUtc,
                 StartedAtUtc = row.LastUserInputUtc,
                 Source = "DB",
-                WindowMatchHint = title
+                WindowMatchHint = matchHint
             };
         }
 
@@ -259,7 +261,7 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
                 UpdatedAtUtc = effectiveTimeUtc,
                 StartedAtUtc = row.LastUserInputUtc,
                 Source = "DB+Transcript",
-                WindowMatchHint = title
+                WindowMatchHint = matchHint
             };
         }
 
@@ -275,7 +277,7 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
             UpdatedAtUtc = effectiveTimeUtc,
             StartedAtUtc = row.LastUserInputUtc,
             Source = "DB",
-            WindowMatchHint = title
+            WindowMatchHint = matchHint
         };
     }
 

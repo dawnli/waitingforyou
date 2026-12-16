@@ -1,7 +1,10 @@
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using WaitingForYou.Core.Models;
+using WaitingForYou.Core.Services;
+using WaitingForYou.Core.Storage;
 
 namespace WaitingForYou.App.Services;
 
@@ -18,6 +21,7 @@ public sealed class WindowActivatorService
     private const uint KeyEventFKeyUp = 0x0002;
     private const uint KeyEventFUnicode = 0x0004;
     private const ushort VkLButton = 0x01;
+    private const ushort VkBack = 0x08;
     private const ushort VkReturn = 0x0D;
     private const ushort VkShift = 0x10;
     private const ushort VkControl = 0x11;
@@ -25,11 +29,19 @@ public sealed class WindowActivatorService
     private const ushort VkLControl = 0xA2;
     private const ushort VkLWin = 0x5B;
     private const ushort VkRWin = 0x5C;
+    private const ushort VkKeyA = 0x41;
     private const ushort VkKeyK = 0x4B;
 
     private const uint MapVkToVsc = 0;
 
     private readonly SemaphoreSlim _navGate = new(1, 1);
+    private readonly string _navLogPath;
+
+    public WindowActivatorService(AppPaths? paths = null)
+    {
+        var resolved = paths ?? AppPaths.Default;
+        _navLogPath = Path.Combine(resolved.AppDataDir, "navigation.log");
+    }
 
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
@@ -145,7 +157,6 @@ public sealed class WindowActivatorService
 
     public async Task<TaskNavigationResult> NavigateToTaskAsync(AgentTaskItem task, bool autoLocateAntigravity)
     {
-        // Guard against overlapping rapid clicks / double-clicks causing concurrent SendInput or focus races.
         if (!await _navGate.WaitAsync(0))
         {
             return new TaskNavigationResult(true);
@@ -176,13 +187,14 @@ public sealed class WindowActivatorService
 
         if (deepLinkOpened)
         {
-            // Give Codex Desktop (OpenAI.Codex / ChatGPT.exe) a brief moment to accept the route, then foreground it.
             await Task.Delay(180);
             TryActivateAgentWindow(task);
+            AppendNavLog($"codex id={task.TaskId} title=\"{task.Title}\" via=deep-link");
             return new TaskNavigationResult(true);
         }
 
         var focused = TryActivateAgentWindow(task);
+        AppendNavLog($"codex id={task.TaskId} title=\"{task.Title}\" via=window-fallback focused={focused}");
         return new TaskNavigationResult(
             focused,
             focused ? null : "未找到正在运行的 Codex 窗口或 codex:// 协议");
@@ -198,19 +210,22 @@ public sealed class WindowActivatorService
         if (agyWindows.Count == 0)
         {
             var launched = TryLaunchUri("antigravity://");
+            AppendNavLog($"agy id={task.TaskId} no-window launched={launched}");
             return new TaskNavigationResult(
                 launched,
                 launched ? "已启动 Antigravity 窗口" : "未找到正在运行的 Antigravity 窗口");
         }
 
-        // Wait briefly for the physical mouse button release so focus handoff never clicks through to titlebars.
         await WaitForInputIdleAsync(timeoutMs: 250);
 
-        // Tier 1: If an Antigravity window ALREADY displays this exact conversation in its title, just focus it.
-        var exactMatch = agyWindows.FirstOrDefault(w => WindowTitleMatchesTask(w.Title, task));
+        var query = TaskWindowTitleMatcher.BuildSearchQuery(task.WindowMatchHint, task.Title);
+
+        // Tier 1: Only skip Ctrl+K when an Antigravity window ALREADY shows the EXACT untruncated title.
+        var exactMatch = agyWindows.FirstOrDefault(w => TaskWindowTitleMatcher.IsExactWindowMatch(w.Title, query));
         if (exactMatch is not null)
         {
             BringToForegroundPreservingBounds(exactMatch.Handle);
+            AppendNavLog($"agy id={task.TaskId} query=\"{query}\" exact-window-hit win=\"{exactMatch.Title}\"");
             return new TaskNavigationResult(true);
         }
 
@@ -218,51 +233,109 @@ public sealed class WindowActivatorService
             .OrderByDescending(w => ScoreCandidate(w, task))
             .First();
 
+        var titleBefore = target.Title;
         BringToForegroundPreservingBounds(target.Handle);
 
-        if (!autoLocateAntigravity || !HasUsableSearchQuery(task.Title))
+        if (!autoLocateAntigravity || !HasUsableSearchQuery(query))
         {
+            AppendNavLog($"agy id={task.TaskId} focus-only autoLocate={autoLocateAntigravity} query=\"{query}\"");
             return new TaskNavigationResult(true);
         }
 
         var becameForeground = await WaitForForegroundAsync(target.Handle, timeoutMs: 450);
         if (!becameForeground)
         {
+            AppendNavLog($"agy id={task.TaskId} foreground-timeout");
             return new TaskNavigationResult(true, "已唤起 Antigravity 窗口");
         }
 
-        // Wait until no user modifier/mouse keys are held before sending Ctrl+K.
         await WaitForInputIdleAsync(timeoutMs: 300);
 
-        // Tier 2: Use Antigravity's official Ctrl+K conversation search + Unicode SendInput (does not touch clipboard).
-        await Task.Run(async () =>
+        // Attempt 1: Open Ctrl+K, wipe any stale cached query (Ctrl+A + Backspace), type paced Unicode, wait for FTS5, Enter.
+        var confirmed = await RunCtrlKSearchAttemptAsync(
+            target.Handle,
+            query,
+            modalOpenDelayMs: 320,
+            ftsSettleDelayMs: 550);
+
+        var retried = false;
+        if (!confirmed && GetForegroundWindow() == target.Handle)
         {
-            if (GetForegroundWindow() != target.Handle)
+            // Attempt 2: Handles the case where Ctrl+K was already open (so Attempt 1 toggled it closed) or FTS needed extra time.
+            retried = true;
+            await Task.Delay(150);
+            confirmed = await RunCtrlKSearchAttemptAsync(
+                target.Handle,
+                query,
+                modalOpenDelayMs: 380,
+                ftsSettleDelayMs: 680);
+        }
+
+        var titleAfter = ReadWindowTitle(target.Handle);
+        AppendNavLog($"agy id={task.TaskId} query=\"{query}\" before=\"{titleBefore}\" after=\"{titleAfter}\" retried={retried} confirmed={confirmed}");
+
+        return confirmed
+            ? new TaskNavigationResult(true)
+            : new TaskNavigationResult(true, $"已切至 Antigravity，若未自动切入请核对：{TextSanitizer.Truncate(query, 24)}");
+    }
+
+    private static async Task<bool> RunCtrlKSearchAttemptAsync(
+        IntPtr targetHwnd,
+        string query,
+        int modalOpenDelayMs,
+        int ftsSettleDelayMs)
+    {
+        return await Task.Run(async () =>
+        {
+            if (GetForegroundWindow() != targetHwnd)
             {
-                return;
+                return false;
             }
 
             await SendCtrlKeySpacedAsync(VkKeyK);
-            await Task.Delay(220);
+            await Task.Delay(modalOpenDelayMs);
 
-            if (GetForegroundWindow() != target.Handle)
+            if (GetForegroundWindow() != targetHwnd)
             {
-                return;
+                return false;
             }
 
-            var query = BuildSearchQuery(task.Title);
-            SendUnicodeText(query);
-            await Task.Delay(280);
+            // Clear any previously cached search query inside Antigravity's Ctrl+K input.
+            await SendCtrlKeySpacedAsync(VkKeyA);
+            await Task.Delay(40);
+            await SendVirtualKeySpacedAsync(VkBack);
+            await Task.Delay(60);
 
-            if (GetForegroundWindow() != target.Handle)
+            if (GetForegroundWindow() != targetHwnd)
             {
-                return;
+                return false;
+            }
+
+            // Send paced Unicode chars so Chromium + CJK IME never drop characters.
+            await SendUnicodeTextPacedAsync(query, targetHwnd);
+            await Task.Delay(ftsSettleDelayMs);
+
+            if (GetForegroundWindow() != targetHwnd)
+            {
+                return false;
             }
 
             await SendVirtualKeySpacedAsync(VkReturn);
-        });
 
-        return new TaskNavigationResult(true);
+            // Poll briefly for Antigravity's window title to reflect the switched conversation.
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < 420)
+            {
+                await Task.Delay(60);
+                var currentTitle = ReadWindowTitle(targetHwnd);
+                if (TaskWindowTitleMatcher.ConfirmsTargetWindow(currentTitle, query))
+                {
+                    return true;
+                }
+            }
+
+            return TaskWindowTitleMatcher.ConfirmsTargetWindow(ReadWindowTitle(targetHwnd), query);
+        });
     }
 
     public bool TryActivateAgentWindow(AgentTaskItem task)
@@ -287,26 +360,6 @@ public sealed class WindowActivatorService
         return BringToForegroundPreservingBounds(scored.Window.Handle);
     }
 
-    private static bool WindowTitleMatchesTask(string windowTitle, AgentTaskItem task)
-    {
-        if (string.IsNullOrWhiteSpace(windowTitle) || string.IsNullOrWhiteSpace(task.Title))
-        {
-            return false;
-        }
-
-        var cleanWinTitle = windowTitle.Trim().TrimEnd('.', '…').Trim();
-        if (cleanWinTitle.Length < 6)
-        {
-            return false;
-        }
-
-        var probeLen = Math.Min(18, Math.Min(cleanWinTitle.Length, task.Title.Length));
-        var probe = task.Title[..probeLen].Trim();
-        return probe.Length >= 4 &&
-               (cleanWinTitle.Contains(probe, StringComparison.OrdinalIgnoreCase) ||
-                task.Title.StartsWith(cleanWinTitle, StringComparison.OrdinalIgnoreCase));
-    }
-
     private static bool HasUsableSearchQuery(string? title)
     {
         if (string.IsNullOrWhiteSpace(title))
@@ -315,13 +368,7 @@ public sealed class WindowActivatorService
         }
 
         var trimmed = title.Trim();
-        return trimmed.Length >= 3 && !trimmed.StartsWith("会话 ", StringComparison.Ordinal);
-    }
-
-    private static string BuildSearchQuery(string title)
-    {
-        var trimmed = title.Trim().TrimEnd('…').Trim();
-        return trimmed.Length <= 48 ? trimmed : trimmed[..48].Trim();
+        return trimmed.Length >= 2 && !trimmed.StartsWith("会话 ", StringComparison.Ordinal);
     }
 
     private static async Task<bool> WaitForForegroundAsync(IntPtr targetHwnd, int timeoutMs)
@@ -421,45 +468,54 @@ public sealed class WindowActivatorService
         _ = SendInput(1, input, Marshal.SizeOf<Input>());
     }
 
-    private static void SendUnicodeText(string text)
+    private static async Task SendUnicodeTextPacedAsync(string text, IntPtr targetHwnd)
     {
         if (string.IsNullOrEmpty(text))
         {
             return;
         }
 
-        var inputs = new List<Input>(text.Length * 2);
+        var size = Marshal.SizeOf<Input>();
         foreach (var ch in text)
         {
-            inputs.Add(new Input
+            if (GetForegroundWindow() != targetHwnd)
             {
-                Type = InputKeyboard,
-                U = new InputUnion
-                {
-                    Ki = new KeyboardInput
-                    {
-                        WVk = 0,
-                        WScan = ch,
-                        DwFlags = KeyEventFUnicode
-                    }
-                }
-            });
-            inputs.Add(new Input
-            {
-                Type = InputKeyboard,
-                U = new InputUnion
-                {
-                    Ki = new KeyboardInput
-                    {
-                        WVk = 0,
-                        WScan = ch,
-                        DwFlags = KeyEventFUnicode | KeyEventFKeyUp
-                    }
-                }
-            });
-        }
+                return;
+            }
 
-        _ = SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf<Input>());
+            var pair = new Input[]
+            {
+                new()
+                {
+                    Type = InputKeyboard,
+                    U = new InputUnion
+                    {
+                        Ki = new KeyboardInput
+                        {
+                            WVk = 0,
+                            WScan = ch,
+                            DwFlags = KeyEventFUnicode
+                        }
+                    }
+                },
+                new()
+                {
+                    Type = InputKeyboard,
+                    U = new InputUnion
+                    {
+                        Ki = new KeyboardInput
+                        {
+                            WVk = 0,
+                            WScan = ch,
+                            DwFlags = KeyEventFUnicode | KeyEventFKeyUp
+                        }
+                    }
+                }
+            };
+
+            _ = SendInput(2, pair, size);
+            await Task.Delay(5);
+        }
     }
 
     private static int ScoreCandidate(WindowCandidate window, AgentTaskItem task)
@@ -475,7 +531,6 @@ public sealed class WindowActivatorService
         var isAgentProcess = task.Agent switch
         {
             AgentKind.Antigravity => proc.Contains("antigravity", StringComparison.OrdinalIgnoreCase),
-            // Note: OpenAI.Codex Windows Desktop App runs as ChatGPT.exe / codex.
             AgentKind.Codex => proc.Contains("codex", StringComparison.OrdinalIgnoreCase) ||
                                proc.Equals("ChatGPT", StringComparison.OrdinalIgnoreCase) ||
                                title.Contains("Codex", StringComparison.OrdinalIgnoreCase),
@@ -493,16 +548,13 @@ public sealed class WindowActivatorService
 
         var score = isAgentProcess ? 100 : 25;
 
-        if (!string.IsNullOrWhiteSpace(task.WindowMatchHint) &&
-            task.WindowMatchHint.Length >= 4 &&
-            title.Contains(task.WindowMatchHint[..Math.Min(18, task.WindowMatchHint.Length)], StringComparison.OrdinalIgnoreCase))
+        if (TaskWindowTitleMatcher.IsExactWindowMatch(title, task.WindowMatchHint ?? task.Title))
         {
-            score += 80;
+            score += 120;
         }
-
-        if (!string.IsNullOrWhiteSpace(task.WorkspaceName) &&
-            task.WorkspaceName.Length >= 2 &&
-            title.Contains(task.WorkspaceName, StringComparison.OrdinalIgnoreCase))
+        else if (!string.IsNullOrWhiteSpace(task.WorkspaceName) &&
+                 task.WorkspaceName.Length >= 2 &&
+                 title.Contains(task.WorkspaceName, StringComparison.OrdinalIgnoreCase))
         {
             score += 40;
         }
@@ -515,11 +567,6 @@ public sealed class WindowActivatorService
         return score;
     }
 
-    /// <summary>
-    /// Brings a window to foreground WITHOUT disturbing its maximized/normal bounds.
-    /// Avoids calling ShowWindow on already-visible non-minimized windows (which can unmaximize
-    /// frameless Electron apps) and honors WPF_RESTORETOMAXIMIZED when un-minimizing.
-    /// </summary>
     private static bool BringToForegroundPreservingBounds(IntPtr hWnd)
     {
         if (hWnd == IntPtr.Zero)
@@ -542,6 +589,24 @@ public sealed class WindowActivatorService
         return SetForegroundWindow(hWnd);
     }
 
+    private static string ReadWindowTitle(IntPtr hWnd)
+    {
+        if (hWnd == IntPtr.Zero)
+        {
+            return string.Empty;
+        }
+
+        var length = GetWindowTextLength(hWnd);
+        if (length <= 0)
+        {
+            return string.Empty;
+        }
+
+        var sb = new StringBuilder(length + 1);
+        _ = GetWindowText(hWnd, sb, sb.Capacity);
+        return sb.ToString().Trim();
+    }
+
     private static List<WindowCandidate> EnumerateVisibleWindows()
     {
         var results = new List<WindowCandidate>();
@@ -554,15 +619,7 @@ public sealed class WindowActivatorService
                 return true;
             }
 
-            var length = GetWindowTextLength(hWnd);
-            if (length <= 0)
-            {
-                return true;
-            }
-
-            var sb = new StringBuilder(length + 1);
-            _ = GetWindowText(hWnd, sb, sb.Capacity);
-            var title = sb.ToString().Trim();
+            var title = ReadWindowTitle(hWnd);
             if (string.IsNullOrWhiteSpace(title))
             {
                 return true;
@@ -592,6 +649,29 @@ public sealed class WindowActivatorService
         catch
         {
             return string.Empty;
+        }
+    }
+
+    private void AppendNavLog(string entry)
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(_navLogPath);
+            if (!string.IsNullOrWhiteSpace(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            var line = $"[{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss.fff}] {entry}";
+            var lines = File.Exists(_navLogPath)
+                ? File.ReadAllLines(_navLogPath).TakeLast(99).ToList()
+                : [];
+            lines.Add(line);
+            File.WriteAllLines(_navLogPath, lines);
+        }
+        catch
+        {
+            // Logging must never interfere with navigation.
         }
     }
 

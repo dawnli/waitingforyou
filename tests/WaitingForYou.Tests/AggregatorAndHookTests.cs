@@ -118,6 +118,21 @@ public sealed class AggregatorAndHookTests : IDisposable
         Assert.Equal("工程优化任务", TextSanitizer.CleanTitle("# Files pasted by the user:\n\n## \"# 工程优化任务\"\nbody"));
     }
 
+    [Fact]
+    public void TaskWindowTitleMatcher_DoesNotFalseMatchTruncatedOrSiblingPrefixes()
+    {
+        // Exact match with project suffix -> true
+        Assert.True(TaskWindowTitleMatcher.IsExactWindowMatch("修复登录刷新逻辑 - DemoWorkspace ...", "修复登录刷新逻辑"));
+
+        // Truncated window title MUST NOT skip Ctrl+K pre-check (could be sibling task with same prefix!)
+        Assert.False(TaskWindowTitleMatcher.IsExactWindowMatch("Refactor API Cache Layer...", "Refactor API Cache Layer Integration"));
+        Assert.False(TaskWindowTitleMatcher.IsExactWindowMatch("Refactor API Cache Layer - DemoApp", "Refactor API Cache Layer V2"));
+
+        // Post-jump confirmation DOES accept truncated window title matching the requested task
+        Assert.True(TaskWindowTitleMatcher.ConfirmsTargetWindow("Refactor API Cache Layer...", "Refactor API Cache Layer Integration"));
+        Assert.False(TaskWindowTitleMatcher.ConfirmsTargetWindow("修复登录刷新逻辑 - DemoWorkspace ...", "优化数据库查询性能"));
+    }
+
     private sealed class FakeProvider(AgentKind agent, IReadOnlyList<AgentTaskItem> items) : IAgentTaskProvider
     {
         public AgentKind Agent { get; } = agent;

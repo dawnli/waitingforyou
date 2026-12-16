@@ -525,7 +525,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 var b = next[i];
                 if (!string.Equals(a.Key, b.Key, StringComparison.OrdinalIgnoreCase) ||
                     a.Status != b.Status ||
+                    a.Model.UpdatedAtUtc != b.Model.UpdatedAtUtc ||
                     !string.Equals(a.Title, b.Title, StringComparison.Ordinal) ||
+                    !string.Equals(a.Model.WindowMatchHint, b.Model.WindowMatchHint, StringComparison.Ordinal) ||
                     !string.Equals(a.Detail, b.Detail, StringComparison.Ordinal) ||
                     !string.Equals(a.RelativeTimeText, b.RelativeTimeText, StringComparison.Ordinal))
                 {
