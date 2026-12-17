@@ -133,6 +133,16 @@ public sealed class AggregatorAndHookTests : IDisposable
         Assert.False(TaskWindowTitleMatcher.ConfirmsTargetWindow("修复登录刷新逻辑 - DemoWorkspace ...", "优化数据库查询性能"));
     }
 
+    [Fact]
+    public void SettingsStore_DefaultsAutoResizeHeightToTrueForLegacyJson()
+    {
+        Directory.CreateDirectory(_paths.AppDataDir);
+        File.WriteAllText(_paths.SettingsFilePath, """{"alwaysOnTop":true,"lookbackHours":24}""");
+
+        var loaded = new SettingsStore(_paths).Load();
+        Assert.True(loaded.AutoResizeHeight);
+    }
+
     private sealed class FakeProvider(AgentKind agent, IReadOnlyList<AgentTaskItem> items) : IAgentTaskProvider
     {
         public AgentKind Agent { get; } = agent;

@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -22,11 +23,24 @@ public partial class MainWindow : Window
         DataContext = _viewModel;
 
         _viewModel.CollapseModeChanged += OnCollapseModeChanged;
+        _viewModel.PropertyChanged += OnViewModelPropertyChanged;
         Loaded += (_, _) =>
         {
             ApplySavedOrDefaultPosition();
+            UpdateTaskListSizing();
             _hasInitializedPosition = true;
         };
+    }
+
+    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(MainViewModel.AutoResizeHeight)
+            or nameof(MainViewModel.IsSettingsOpen)
+            or nameof(MainViewModel.HasStatusMessage)
+            or nameof(MainViewModel.IsCollapsed))
+        {
+            Dispatcher.BeginInvoke(UpdateTaskListSizing, System.Windows.Threading.DispatcherPriority.Loaded);
+        }
     }
 
     private void OnCollapseModeChanged()
@@ -37,7 +51,62 @@ public partial class MainWindow : Window
         }
 
         // Wait for WPF layout pass to compute the new width/height before anchoring position.
-        Dispatcher.BeginInvoke(ApplySavedOrDefaultPosition, System.Windows.Threading.DispatcherPriority.Loaded);
+        Dispatcher.BeginInvoke(() =>
+        {
+            ApplySavedOrDefaultPosition();
+            UpdateTaskListSizing();
+        }, System.Windows.Threading.DispatcherPriority.Loaded);
+    }
+
+    private void UpdateTaskListSizing()
+    {
+        if (_viewModel.IsCollapsed)
+        {
+            return;
+        }
+
+        var workArea = GetCurrentMonitorWorkAreaDip();
+        var topAnchor = double.IsNaN(Top) ? workArea.Top + 18.0 : Math.Max(workArea.Top, Top);
+
+        // Reserve space for window drop-shadow margin, header, 3-tier summary strip, filter bar, footer,
+        // and optionally the inline settings drawer or transient status toast.
+        var chromeReserve = 196.0
+            + (_viewModel.IsSettingsOpen ? 372.0 : 0.0)
+            + (_viewModel.HasStatusMessage ? 38.0 : 0.0);
+
+        var available = workArea.Bottom - topAnchor - chromeReserve;
+        _viewModel.UpdateTaskListSizing(available);
+    }
+
+    private Rect GetCurrentMonitorWorkAreaDip()
+    {
+        try
+        {
+            var source = PresentationSource.FromVisual(this);
+            if (source?.CompositionTarget is not null)
+            {
+                var toDevice = source.CompositionTarget.TransformToDevice;
+                var fromDevice = source.CompositionTarget.TransformFromDevice;
+
+                var centerDip = new System.Windows.Point(
+                    (double.IsNaN(Left) ? SystemParameters.WorkArea.Right - 200 : Left + Math.Max(ActualWidth, 372) / 2.0),
+                    (double.IsNaN(Top) ? SystemParameters.WorkArea.Top + 100 : Top + 80));
+                var centerPx = toDevice.Transform(centerDip);
+
+                var screen = System.Windows.Forms.Screen.FromPoint(
+                    new System.Drawing.Point((int)Math.Round(centerPx.X), (int)Math.Round(centerPx.Y)));
+                var wa = screen.WorkingArea;
+                var topLeft = fromDevice.Transform(new System.Windows.Point(wa.Left, wa.Top));
+                var bottomRight = fromDevice.Transform(new System.Windows.Point(wa.Right, wa.Bottom));
+                return new Rect(topLeft, bottomRight);
+            }
+        }
+        catch
+        {
+            // Fall back to primary monitor WorkArea.
+        }
+
+        return SystemParameters.WorkArea;
     }
 
     private void ApplySavedOrDefaultPosition()
@@ -108,6 +177,7 @@ public partial class MainWindow : Window
         }
 
         _settingsStore.Save(settings);
+        UpdateTaskListSizing();
     }
 
     private void DragArea_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)

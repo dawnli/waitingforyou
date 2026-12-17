@@ -33,7 +33,10 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private bool _isCollapsed;
     private bool _isSettingsOpen;
     private bool _alwaysOnTop;
+    private bool _autoResizeHeight;
     private double _windowOpacity;
+    private double _taskListMaxHeight = 820;
+    private double _taskListHeight = double.NaN;
     private int _lookbackHours;
     private string _agentFilter;
     private bool _markViewedOnFocus;
@@ -87,6 +90,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
         _isCollapsed = settings.IsCollapsed;
         _alwaysOnTop = settings.AlwaysOnTop;
+        _autoResizeHeight = settings.AutoResizeHeight;
         _windowOpacity = settings.Opacity;
         _lookbackHours = settings.LookbackHours;
         _agentFilter = settings.AgentFilter;
@@ -184,6 +188,49 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 _settings.AlwaysOnTop = value;
                 _settingsStore.Save(_settings);
             }
+        }
+    }
+
+    public bool AutoResizeHeight
+    {
+        get => _autoResizeHeight;
+        set
+        {
+            if (SetField(ref _autoResizeHeight, value))
+            {
+                _settings.AutoResizeHeight = value;
+                _settingsStore.Save(_settings);
+            }
+        }
+    }
+
+    public double TaskListMaxHeight
+    {
+        get => _taskListMaxHeight;
+        private set => SetField(ref _taskListMaxHeight, value);
+    }
+
+    public double TaskListHeight
+    {
+        get => _taskListHeight;
+        private set => SetField(ref _taskListHeight, value);
+    }
+
+    public void UpdateTaskListSizing(double maxAvailableHeight)
+    {
+        const double compactFixedHeight = 450.0;
+        var safeMax = Math.Max(200.0, maxAvailableHeight);
+
+        if (_autoResizeHeight)
+        {
+            TaskListHeight = double.NaN; // Auto: smoothly expands & shrinks to exact task count
+            TaskListMaxHeight = safeMax; // Capped safely above taskbar / screen bottom
+        }
+        else
+        {
+            var fixedCap = Math.Min(compactFixedHeight, safeMax);
+            TaskListMaxHeight = fixedCap;
+            TaskListHeight = fixedCap;
         }
     }
 

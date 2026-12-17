@@ -8,6 +8,7 @@ public sealed class AppSettings
     public bool IsCollapsed { get; set; } = false;
 
     public bool AlwaysOnTop { get; set; } = true;
+    public bool AutoResizeHeight { get; set; } = true;
     public double Opacity { get; set; } = 0.96;
     public int LookbackHours { get; set; } = 24;
     public int PollIntervalMs { get; set; } = 1500;

@@ -362,6 +362,10 @@
 
                         <!-- Toggles -->
                         <CheckBox Style="{StaticResource DarkCheckBox}"
+                                  Content="根据任务数量自动伸缩"
+                                  IsChecked="{Binding AutoResizeHeight, Mode=TwoWay}"
+                                  Margin="0,0,0,6" />
+                        <CheckBox Style="{StaticResource DarkCheckBox}"
                                   Content="始终置顶显示"
                                   IsChecked="{Binding AlwaysOnTop, Mode=TwoWay}"
                                   Margin="0,0,0,6" />
@@ -411,7 +415,8 @@
                 <!-- Categorized Task List (Strictly Ordered: Failed -> CompletedUnviewed -> Working) -->
                 <ScrollViewer VerticalScrollBarVisibility="Auto"
                               HorizontalScrollBarVisibility="Disabled"
-                              MaxHeight="450"
+                              Height="{Binding TaskListHeight}"
+                              MaxHeight="{Binding TaskListMaxHeight}"
                               Padding="12,0,10,2">
                     <StackPanel>
                         <!-- SECTION 1: 任务发起失败 -->
