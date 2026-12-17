@@ -5,6 +5,9 @@ public sealed record HookEventRecord
     public string Agent { get; init; } = string.Empty;
     public string TaskId { get; init; } = string.Empty;
     public string EventName { get; init; } = string.Empty;
+    public string? ToolName { get; init; }
+    public string? ToolCallId { get; init; }
+    public string? PromptPreview { get; init; }
     public string? TerminationReason { get; init; }
     public string? Error { get; init; }
     public bool? FullyIdle { get; init; }

@@ -139,6 +139,11 @@ public sealed class TaskAggregatorService : IDisposable
             }
         }
 
+        var waitingForReply = dedup.Values
+            .Where(t => t.Status == AgentTaskStatus.WaitingForReply)
+            .OrderByDescending(t => t.UpdatedAtUtc)
+            .ToList();
+
         var failed = dedup.Values
             .Where(t => t.Status == AgentTaskStatus.Failed)
             .OrderByDescending(t => t.UpdatedAtUtc)
@@ -157,6 +162,7 @@ public sealed class TaskAggregatorService : IDisposable
         return new DashboardSnapshot
         {
             CapturedAtUtc = nowUtc,
+            WaitingForReplyTasks = waitingForReply,
             FailedTasks = failed,
             CompletedUnviewedTasks = completedUnviewed,
             WorkingTasks = working,

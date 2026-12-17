@@ -110,7 +110,9 @@ public sealed class HookInstallerService
         Directory.CreateDirectory(_paths.AntigravityConfigDir);
         var root = LoadJsonObjectOrNew(_paths.AntigravityHooksJsonPath);
 
-        // Antigravity hooks.json schema: PreInvocation and Stop are flat handler arrays.
+        // Antigravity hooks.json schema:
+        // - PreInvocation and Stop are flat handler arrays.
+        // - PreToolUse and PostToolUse are grouped arrays with matcher + hooks.
         root[AntigravityHookKey] = new JsonObject
         {
             ["enabled"] = true,
@@ -121,6 +123,38 @@ public sealed class HookInstallerService
                     ["type"] = "command",
                     ["command"] = command,
                     ["timeout"] = 5
+                }
+            },
+            ["PreToolUse"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["matcher"] = "ask_question|request_user_input",
+                    ["hooks"] = new JsonArray
+                    {
+                        new JsonObject
+                        {
+                            ["type"] = "command",
+                            ["command"] = command,
+                            ["timeout"] = 5
+                        }
+                    }
+                }
+            },
+            ["PostToolUse"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["matcher"] = "ask_question|request_user_input",
+                    ["hooks"] = new JsonArray
+                    {
+                        new JsonObject
+                        {
+                            ["type"] = "command",
+                            ["command"] = command,
+                            ["timeout"] = 5
+                        }
+                    }
                 }
             },
             ["Stop"] = new JsonArray
@@ -166,7 +200,7 @@ public sealed class HookInstallerService
             root["hooks"] = hooksObj;
         }
 
-        foreach (var eventName in new[] { "UserPromptSubmit", "Stop", "Interrupt" })
+        foreach (var eventName in new[] { "UserPromptSubmit", "PermissionRequest", "Stop", "Interrupt" })
         {
             if (hooksObj[eventName] is not JsonArray arr)
             {

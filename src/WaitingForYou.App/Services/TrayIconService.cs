@@ -77,21 +77,23 @@ public sealed class TrayIconService : IDisposable
             return;
         }
 
-        _toggleCollapseItem.Text = isCollapsed ? "展开三分类看板" : "折叠为状态胶囊";
+        _toggleCollapseItem.Text = isCollapsed ? "展开任务看板" : "折叠为状态胶囊";
         _alwaysOnTopItem.Checked = alwaysOnTop;
 
-        var state = snapshot.FailedCount > 0
-            ? TrayBadgeState.Failed
-            : snapshot.CompletedUnviewedCount > 0
-                ? TrayBadgeState.CompletedUnviewed
-                : snapshot.WorkingCount > 0
-                    ? TrayBadgeState.Working
-                    : TrayBadgeState.Idle;
+        var state = snapshot.WaitingForReplyCount > 0
+            ? TrayBadgeState.WaitingForReply
+            : snapshot.FailedCount > 0
+                ? TrayBadgeState.Failed
+                : snapshot.CompletedUnviewedCount > 0
+                    ? TrayBadgeState.CompletedUnviewed
+                    : snapshot.WorkingCount > 0
+                        ? TrayBadgeState.Working
+                        : TrayBadgeState.Idle;
 
         UpdateIcon(state);
 
         // NotifyIcon.Text limit is 63 chars on Windows.
-        var tooltip = $"WaitingForYou\n失败:{snapshot.FailedCount} 待看:{snapshot.CompletedUnviewedCount} 工作中:{snapshot.WorkingCount}";
+        var tooltip = $"WaitingForYou\n待回:{snapshot.WaitingForReplyCount} 失败:{snapshot.FailedCount} 待看:{snapshot.CompletedUnviewedCount} 工作:{snapshot.WorkingCount}";
         _notifyIcon.Text = tooltip.Length > 63 ? tooltip[..63] : tooltip;
     }
 

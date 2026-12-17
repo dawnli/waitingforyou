@@ -17,6 +17,8 @@
         <SolidColorBrush x:Key="TextSecondary" Color="#FF94A3B8" />
         <SolidColorBrush x:Key="TextMuted" Color="#FF64748B" />
 
+        <SolidColorBrush x:Key="WaitingReplyColor" Color="#FFE879F9" />
+        <SolidColorBrush x:Key="WaitingReplyBg" Color="#2CE879F9" />
         <SolidColorBrush x:Key="FailedColor" Color="#FFFB7185" />
         <SolidColorBrush x:Key="FailedBg" Color="#26FB7185" />
         <SolidColorBrush x:Key="CompletedColor" Color="#FFFBBF24" />

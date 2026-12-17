@@ -69,7 +69,8 @@ public static class Program
 
         // Strict protojson stdout contract for Antigravity hooks and clean JSON for Codex hooks.
         if (string.Equals(agent, "antigravity", StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(parsedEventName, "Stop", StringComparison.OrdinalIgnoreCase))
+            (string.Equals(parsedEventName, "Stop", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(parsedEventName, "PreToolUse", StringComparison.OrdinalIgnoreCase)))
         {
             Console.Out.Write("{\"decision\":\"allow\"}");
         }
@@ -111,6 +112,8 @@ public static class Program
         var lastUserInput = GetFirstString(root, "lastUserInput", "last_user_input", "prompt", "userPrompt", "user_prompt");
         var transcriptPath = GetFirstString(root, "transcriptPath", "transcript_path", "rolloutPath", "rollout_path");
 
+        var (toolName, toolCallId, promptPreview) = ExtractToolInfo(root);
+
         var workspacePath = GetFirstString(root, "cwd", "workspacePath", "workspace_path");
         if (string.IsNullOrWhiteSpace(workspacePath) &&
             root.TryGetProperty("workspacePaths", out var wsArr) &&
@@ -144,6 +147,9 @@ public static class Program
             Agent = agent.Trim().ToLowerInvariant(),
             TaskId = taskId.Trim(),
             EventName = eventName.Trim(),
+            ToolName = toolName,
+            ToolCallId = toolCallId,
+            PromptPreview = promptPreview,
             TerminationReason = terminationReason,
             Error = error,
             FullyIdle = fullyIdle,
@@ -156,6 +162,104 @@ public static class Program
         };
     }
 
+    private static (string? ToolName, string? ToolCallId, string? PromptPreview) ExtractToolInfo(JsonElement root)
+    {
+        string? toolName = GetFirstString(root, "toolName", "tool_name");
+        string? toolCallId = GetFirstString(root, "toolCallId", "tool_call_id");
+        string? promptPreview = GetFirstString(root, "message", "question");
+
+        if (root.TryGetProperty("toolCall", out var toolCall) && toolCall.ValueKind == JsonValueKind.Object)
+        {
+            toolName ??= GetFirstString(toolCall, "name");
+            toolCallId ??= GetFirstString(toolCall, "id");
+            if (toolCall.TryGetProperty("args", out var argsEl))
+            {
+                promptPreview ??= ExtractFirstQuestionFromArgs(argsEl);
+            }
+        }
+        else if (root.TryGetProperty("tool_input", out var toolInput))
+        {
+            promptPreview ??= ExtractFirstQuestionFromArgs(toolInput);
+        }
+
+        return (toolName, toolCallId, promptPreview);
+    }
+
+    private static string? ExtractFirstQuestionFromArgs(JsonElement argsEl)
+    {
+        if (argsEl.ValueKind == JsonValueKind.String)
+        {
+            var raw = argsEl.GetString();
+            if (!string.IsNullOrWhiteSpace(raw) && raw.TrimStart().StartsWith('{'))
+            {
+                try
+                {
+                    using var inner = JsonDocument.Parse(raw);
+                    return ExtractFirstQuestionFromArgs(inner.RootElement);
+                }
+                catch
+                {
+                    return null;
+                }
+            }
+
+            return null;
+        }
+
+        if (argsEl.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        if (argsEl.TryGetProperty("questions", out var questionsEl))
+        {
+            if (questionsEl.ValueKind == JsonValueKind.String)
+            {
+                var qJson = questionsEl.GetString();
+                if (!string.IsNullOrWhiteSpace(qJson))
+                {
+                    try
+                    {
+                        using var qDoc = JsonDocument.Parse(qJson);
+                        return ExtractFirstQuestionFromArray(qDoc.RootElement);
+                    }
+                    catch
+                    {
+                        return null;
+                    }
+                }
+            }
+            else if (questionsEl.ValueKind == JsonValueKind.Array)
+            {
+                return ExtractFirstQuestionFromArray(questionsEl);
+            }
+        }
+
+        return GetFirstString(argsEl, "question", "title", "prompt");
+    }
+
+    private static string? ExtractFirstQuestionFromArray(JsonElement arrayEl)
+    {
+        if (arrayEl.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+
+        foreach (var item in arrayEl.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.Object)
+            {
+                var q = GetFirstString(item, "question", "title", "header", "prompt");
+                if (!string.IsNullOrWhiteSpace(q))
+                {
+                    return q;
+                }
+            }
+        }
+
+        return null;
+    }
+
     private static int PrintLiveStatus(string? dataDirOverride)
     {
         var paths = new AppPaths(appDataDir: dataDirOverride);
@@ -165,7 +269,7 @@ public static class Program
 
         Console.OutputEncoding = System.Text.Encoding.UTF8;
         Console.WriteLine($"AntigravityDetected={snapshot.AntigravityDetected}, CodexDetected={snapshot.CodexDetected}");
-        Console.WriteLine($"Failed={snapshot.FailedCount} | CompletedUnviewed={snapshot.CompletedUnviewedCount} | Working={snapshot.WorkingCount}");
+        Console.WriteLine($"WaitingForReply={snapshot.WaitingForReplyCount} | Failed={snapshot.FailedCount} | CompletedUnviewed={snapshot.CompletedUnviewedCount} | Working={snapshot.WorkingCount}");
         foreach (var item in snapshot.AllOrdered())
         {
             Console.WriteLine($"  [{item.Status.ToChineseLabel()}] [{item.Agent.ToDisplayName()}] ({item.WorkspaceName}) {item.Title} :: {item.Detail} [{item.Source}]");

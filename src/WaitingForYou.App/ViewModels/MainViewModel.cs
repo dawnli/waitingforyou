@@ -12,12 +12,14 @@ namespace WaitingForYou.App.ViewModels;
 
 public sealed class MainViewModel : INotifyPropertyChanged
 {
+    private static readonly SolidColorBrush PurpleDot = Freeze(WpfColor.FromRgb(0xE8, 0x79, 0xF9));
     private static readonly SolidColorBrush RedDot = Freeze(WpfColor.FromRgb(0xFB, 0x71, 0x85));
     private static readonly SolidColorBrush AmberDot = Freeze(WpfColor.FromRgb(0xFB, 0xBF, 0x24));
     private static readonly SolidColorBrush CyanDot = Freeze(WpfColor.FromRgb(0x38, 0xBD, 0xF8));
     private static readonly SolidColorBrush IdleDot = Freeze(WpfColor.FromRgb(0x34, 0xD3, 0x99));
     private static readonly SolidColorBrush OfflineDot = Freeze(WpfColor.FromRgb(0x47, 0x55, 0x69));
 
+    private static readonly SolidColorBrush WaitingReplyBorder = Freeze(WpfColor.FromArgb(0xB3, 0xE8, 0x79, 0xF9));
     private static readonly SolidColorBrush FailedBorder = Freeze(WpfColor.FromArgb(0x99, 0xFB, 0x71, 0x85));
     private static readonly SolidColorBrush CompletedBorder = Freeze(WpfColor.FromArgb(0x99, 0xFB, 0xBF, 0x24));
     private static readonly SolidColorBrush WorkingBorder = Freeze(WpfColor.FromArgb(0x88, 0x38, 0xBD, 0xF8));
@@ -43,6 +45,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private bool _autoLocateAntigravityConversation;
     private bool _startWithWindows;
 
+    private int _waitingForReplyCount;
     private int _failedCount;
     private int _completedUnviewedCount;
     private int _workingCount;
@@ -57,6 +60,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public event Action? CollapseModeChanged;
     public event Action? HideToTrayRequested;
 
+    public ObservableCollection<TaskCardViewModel> WaitingForReplyTasks { get; } = [];
     public ObservableCollection<TaskCardViewModel> FailedTasks { get; } = [];
     public ObservableCollection<TaskCardViewModel> CompletedUnviewedTasks { get; } = [];
     public ObservableCollection<TaskCardViewModel> WorkingTasks { get; } = [];
@@ -335,6 +339,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
     }
 
+    public int WaitingForReplyCount
+    {
+        get => _waitingForReplyCount;
+        private set => SetField(ref _waitingForReplyCount, value);
+    }
+
     public int FailedCount
     {
         get => _failedCount;
@@ -353,20 +363,23 @@ public sealed class MainViewModel : INotifyPropertyChanged
         private set => SetField(ref _workingCount, value);
     }
 
+    public bool HasWaitingForReply => _waitingForReplyCount > 0;
     public bool HasFailed => _failedCount > 0;
     public bool HasCompletedUnviewed => _completedUnviewedCount > 0;
     public bool HasWorking => _workingCount > 0;
     public bool HasPendingToClear => _failedCount + _completedUnviewedCount > 0;
-    public bool IsAllEmpty => _failedCount + _completedUnviewedCount + _workingCount == 0;
+    public bool IsAllEmpty => _waitingForReplyCount + _failedCount + _completedUnviewedCount + _workingCount == 0;
 
     public SolidColorBrush PrimaryStatusDotBrush =>
-        _failedCount > 0 ? RedDot
+        _waitingForReplyCount > 0 ? PurpleDot
+        : _failedCount > 0 ? RedDot
         : _completedUnviewedCount > 0 ? AmberDot
         : _workingCount > 0 ? CyanDot
         : IdleDot;
 
     public SolidColorBrush CapsuleBorderBrush =>
-        _failedCount > 0 ? FailedBorder
+        _waitingForReplyCount > 0 ? WaitingReplyBorder
+        : _failedCount > 0 ? FailedBorder
         : _completedUnviewedCount > 0 ? CompletedBorder
         : _workingCount > 0 ? WorkingBorder
         : DefaultBorder;
@@ -448,10 +461,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     public void ApplySnapshot(DashboardSnapshot snapshot)
     {
+        SyncCollection(WaitingForReplyTasks, snapshot.WaitingForReplyTasks, snapshot.CapturedAtUtc);
         SyncCollection(FailedTasks, snapshot.FailedTasks, snapshot.CapturedAtUtc);
         SyncCollection(CompletedUnviewedTasks, snapshot.CompletedUnviewedTasks, snapshot.CapturedAtUtc);
         SyncCollection(WorkingTasks, snapshot.WorkingTasks, snapshot.CapturedAtUtc);
 
+        WaitingForReplyCount = snapshot.WaitingForReplyCount;
         FailedCount = snapshot.FailedCount;
         CompletedUnviewedCount = snapshot.CompletedUnviewedCount;
         WorkingCount = snapshot.WorkingCount;
@@ -459,6 +474,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         CodexDetected = snapshot.CodexDetected;
         _lastUpdatedLocal = snapshot.CapturedAtUtc.ToLocalTime();
 
+        OnPropertyChanged(nameof(HasWaitingForReply));
         OnPropertyChanged(nameof(HasFailed));
         OnPropertyChanged(nameof(HasCompletedUnviewed));
         OnPropertyChanged(nameof(HasWorking));

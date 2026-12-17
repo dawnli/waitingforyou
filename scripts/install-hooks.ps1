@@ -47,6 +47,8 @@ function Update-AntigravityHooks {
         $root['waitingforyou'] = [ordered]@{
             enabled       = $true
             PreInvocation = @(@{ type = 'command'; command = $cmd; timeout = 5 })
+            PreToolUse    = @(@{ matcher = 'ask_question|request_user_input'; hooks = @(@{ type = 'command'; command = $cmd; timeout = 5 }) })
+            PostToolUse   = @(@{ matcher = 'ask_question|request_user_input'; hooks = @(@{ type = 'command'; command = $cmd; timeout = 5 }) })
             Stop          = @(@{ type = 'command'; command = $cmd; timeout = 5 })
         }
         Write-Host "Installed Antigravity hook -> $hooksPath" -ForegroundColor Green
@@ -74,7 +76,7 @@ function Update-CodexHooks {
     }
 
     $cmd = "`"$HookExePath`" --agent codex"
-    foreach ($ev in @('UserPromptSubmit', 'Stop', 'Interrupt')) {
+    foreach ($ev in @('UserPromptSubmit', 'PermissionRequest', 'Stop', 'Interrupt')) {
         $existing = @()
         if ($root['hooks'].Contains($ev) -and $null -ne $root['hooks'][$ev]) {
             $existing = @($root['hooks'][$ev] | Where-Object {

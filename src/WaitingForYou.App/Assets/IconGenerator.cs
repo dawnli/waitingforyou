@@ -9,7 +9,8 @@ public enum TrayBadgeState
     Idle = 0,
     Working = 1,
     CompletedUnviewed = 2,
-    Failed = 3
+    Failed = 3,
+    WaitingForReply = 4
 }
 
 public static class IconGenerator
@@ -56,6 +57,7 @@ public static class IconGenerator
         // Priority status indicator dot at bottom-right
         var dotColor = state switch
         {
+            TrayBadgeState.WaitingForReply => Color.FromArgb(255, 232, 121, 249),
             TrayBadgeState.Failed => Color.FromArgb(255, 251, 113, 133),
             TrayBadgeState.CompletedUnviewed => Color.FromArgb(255, 251, 191, 36),
             TrayBadgeState.Working => Color.FromArgb(255, 56, 189, 248),

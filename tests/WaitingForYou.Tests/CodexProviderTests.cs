@@ -107,6 +107,46 @@ public sealed class CodexProviderTests : IDisposable
         Assert.Equal(AgentTaskStatus.Failed, orphan.Status);
     }
 
+    [Fact]
+    public void CollectTasks_DetectsCodexPendingQuestionAndClearsAfterUserReply()
+    {
+        var now = new DateTimeOffset(2026, 12, 17, 9, 0, 0, TimeSpan.Zero);
+
+        var rWaitingAsync = WriteRollout("wait-async.jsonl", now.AddSeconds(-30),
+            $$$"""{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-1","started_at":{{{now.AddMinutes(-1).ToUnixTimeSeconds()}}}}}""",
+            """{"type":"response_item","payload":{"type":"function_call","name":"request_user_input_async","call_id":"call_1","arguments":"{\"questions\":[{\"title\":\"Which runtime environment should we target?\",\"options\":[\"Web\",\"Mobile\"]}]}"}}""",
+            """{"type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":"{\"accepted\":true}"}}""");
+
+        var rRepliedAsync = WriteRollout("replied-async.jsonl", now.AddSeconds(-15),
+            $$$"""{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-2","started_at":{{{now.AddMinutes(-2).ToUnixTimeSeconds()}}}}}""",
+            """{"type":"response_item","payload":{"type":"function_call","name":"request_user_input_async","call_id":"call_2","arguments":"{\"questions\":[{\"title\":\"Old choice\"}]}"}}""",
+            """{"type":"response_item","payload":{"type":"function_call_output","call_id":"call_2","output":"{\"accepted\":true}"}}""",
+            """{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<send_user_message_question_reply>\nMobile"}]}}""");
+
+        CreateCodexDb(
+        [
+            ("th-wait", rWaitingAsync, now.AddSeconds(-30), "vscode", "user", @"D:\proj\app", "Choose runtime", 0, true, null, "prev"),
+            ("th-replied", rRepliedAsync, now.AddSeconds(-15), "vscode", "user", @"D:\proj\app", "Replied runtime", 0, true, null, "prev")
+        ]);
+
+        var provider = new CodexTaskProvider(_paths);
+        var tasks = provider.CollectTasks(new TaskQueryContext
+        {
+            NowUtc = now,
+            LookbackWindow = TimeSpan.FromHours(24),
+            HookEvents = new Dictionary<string, HookEventRecord>(),
+            ViewedState = new ViewedStateStore(_paths),
+            IsCodexProcessRunning = true
+        });
+
+        var waiting = tasks.Single(t => t.TaskId == "th-wait");
+        Assert.Equal(AgentTaskStatus.WaitingForReply, waiting.Status);
+        Assert.Contains("Which runtime environment", waiting.Detail);
+
+        var replied = tasks.Single(t => t.TaskId == "th-replied");
+        Assert.Equal(AgentTaskStatus.Working, replied.Status);
+    }
+
     private string WriteRollout(string fileName, DateTimeOffset writeUtc, params string[] lines)
     {
         var path = Path.Combine(_paths.CodexSessionsDir, fileName);

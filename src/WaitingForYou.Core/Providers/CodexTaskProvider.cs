@@ -24,6 +24,15 @@ public sealed class CodexTaskProvider : IAgentTaskProvider
     private static readonly TimeSpan HookPrecedenceGrace = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan ReadReceiptSyncGrace = TimeSpan.FromSeconds(15);
 
+    private static readonly HashSet<string> InteractiveQuestionTools = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "request_user_input_async",
+        "request_user_input",
+        "ask_question",
+        "ask_user",
+        "ask_user_question"
+    };
+
     private readonly AppPaths _paths;
     private readonly ConcurrentDictionary<string, CachedRolloutState> _rolloutCache = new(StringComparer.OrdinalIgnoreCase);
 
@@ -111,7 +120,32 @@ public sealed class CodexTaskProvider : IAgentTaskProvider
         var latestRolloutTime = rollout.EventTimeUtc ?? rollout.FileLastWriteUtc ?? row.UpdatedAtUtc;
         var effectiveTimeUtc = MaxTime(row.UpdatedAtUtc, latestRolloutTime, hook?.TimestampUtc);
 
-        // 1. Check Working state (hook-triggered or rollout task_started without completion).
+        // 0. Highest priority: hook PermissionRequest / interactive prompt waiting for reply.
+        if (hook is not null &&
+            IsWaitingReplyHook(hook) &&
+            hook.TimestampUtc >= latestRolloutTime - HookPrecedenceGrace &&
+            (context.NowUtc - hook.TimestampUtc) < TimeSpan.FromHours(12) &&
+            !context.ViewedState.IsViewed(taskKey, hook.TimestampUtc))
+        {
+            return new AgentTaskItem
+            {
+                Agent = AgentKind.Codex,
+                TaskId = row.ThreadId,
+                Status = AgentTaskStatus.WaitingForReply,
+                Title = title,
+                WorkspaceName = workspaceName,
+                WorkspacePath = workspacePath,
+                Detail = !string.IsNullOrWhiteSpace(hook.PromptPreview)
+                    ? $"等待选择：{TextSanitizer.Truncate(hook.PromptPreview, 92)}"
+                    : "弹出选项卡 / 权限确认，等待回复",
+                UpdatedAtUtc = effectiveTimeUtc,
+                StartedAtUtc = hook.TimestampUtc,
+                Source = "Hook+DB",
+                WindowMatchHint = title
+            };
+        }
+
+        // 1. Check Working (or active WaitingForReply) state.
         var hookIsWorking =
             hook is not null &&
             IsWorkingHookEvent(hook.EventName) &&
@@ -146,6 +180,27 @@ public sealed class CodexTaskProvider : IAgentTaskProvider
 
             if (stillActive)
             {
+                if (rollout.HasPendingQuestion &&
+                    !context.ViewedState.IsViewed(taskKey, rollout.PendingQuestionTimeUtc ?? lastActivity))
+                {
+                    return new AgentTaskItem
+                    {
+                        Agent = AgentKind.Codex,
+                        TaskId = row.ThreadId,
+                        Status = AgentTaskStatus.WaitingForReply,
+                        Title = title,
+                        WorkspaceName = workspaceName,
+                        WorkspacePath = workspacePath,
+                        Detail = !string.IsNullOrWhiteSpace(rollout.PendingQuestionText)
+                            ? $"等待选择：{TextSanitizer.Truncate(rollout.PendingQuestionText, 92)}"
+                            : "弹出选项卡，等待回复",
+                        UpdatedAtUtc = rollout.PendingQuestionTimeUtc ?? lastActivity,
+                        StartedAtUtc = rollout.EventTimeUtc ?? lastActivity,
+                        Source = "DB+JSONL",
+                        WindowMatchHint = title
+                    };
+                }
+
                 return new AgentTaskItem
                 {
                     Agent = AgentKind.Codex,
@@ -244,11 +299,30 @@ public sealed class CodexTaskProvider : IAgentTaskProvider
             };
         }
 
-        // 3. CompletedUnviewed state.
+        // 3. CompletedUnviewed (or WaitingForReply if an unanswered async question card popped up in this unviewed turn).
         if (rollout.Phase == CodexTurnPhase.Completed ||
             (hookMatchesLatest && hook is not null && string.Equals(hook.EventName, "Stop", StringComparison.OrdinalIgnoreCase)) ||
             row.HasReadReceipt && !string.IsNullOrWhiteSpace(row.FirstUnreadTurn))
         {
+            if (rollout.HasPendingQuestion)
+            {
+                return new AgentTaskItem
+                {
+                    Agent = AgentKind.Codex,
+                    TaskId = row.ThreadId,
+                    Status = AgentTaskStatus.WaitingForReply,
+                    Title = title,
+                    WorkspaceName = workspaceName,
+                    WorkspacePath = workspacePath,
+                    Detail = !string.IsNullOrWhiteSpace(rollout.PendingQuestionText)
+                        ? $"等待选择：{TextSanitizer.Truncate(rollout.PendingQuestionText, 92)}"
+                        : "弹出选项卡，等待回复",
+                    UpdatedAtUtc = effectiveTimeUtc,
+                    Source = "DB+JSONL",
+                    WindowMatchHint = title
+                };
+            }
+
             return new AgentTaskItem
             {
                 Agent = AgentKind.Codex,
@@ -274,6 +348,32 @@ public sealed class CodexTaskProvider : IAgentTaskProvider
         var workspacePath = TextSanitizer.NormalizeWorkspacePath(hook.WorkspacePath);
         var workspaceName = TextSanitizer.ExtractWorkspaceName(workspacePath);
         var title = TextSanitizer.CleanTitle(hook.Title, hook.LastUserInput, hook.TaskId);
+
+        if (IsWaitingReplyHook(hook))
+        {
+            if (context.NowUtc - hook.TimestampUtc > TimeSpan.FromHours(12) ||
+                context.ViewedState.IsViewed(hook.Key, hook.TimestampUtc))
+            {
+                return null;
+            }
+
+            return new AgentTaskItem
+            {
+                Agent = AgentKind.Codex,
+                TaskId = hook.TaskId,
+                Status = AgentTaskStatus.WaitingForReply,
+                Title = title,
+                WorkspaceName = workspaceName,
+                WorkspacePath = workspacePath,
+                Detail = !string.IsNullOrWhiteSpace(hook.PromptPreview)
+                    ? $"等待选择：{TextSanitizer.Truncate(hook.PromptPreview, 92)}"
+                    : "弹出选项卡 / 权限确认，等待回复",
+                UpdatedAtUtc = hook.TimestampUtc,
+                StartedAtUtc = hook.TimestampUtc,
+                Source = "Hook",
+                WindowMatchHint = title
+            };
+        }
 
         if (IsWorkingHookEvent(hook.EventName))
         {
@@ -551,6 +651,11 @@ public sealed class CodexTaskProvider : IAgentTaskProvider
         string? errorMessage = null;
         string? lastAgentPreview = null;
 
+        string? pendingSyncCallId = null;
+        var hasPendingAsyncQuestion = false;
+        string? pendingQuestionText = null;
+        DateTimeOffset? pendingQuestionTimeUtc = null;
+
         foreach (var rawLine in tailText.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
             var line = rawLine.Trim();
@@ -569,11 +674,6 @@ public sealed class CodexTaskProvider : IAgentTaskProvider
                 }
 
                 var topType = typeProp.GetString();
-                if (!string.Equals(topType, "event_msg", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
                 if (!root.TryGetProperty("payload", out var payload) || payload.ValueKind != JsonValueKind.Object)
                 {
                     continue;
@@ -590,6 +690,71 @@ public sealed class CodexTaskProvider : IAgentTaskProvider
 
                 var lineTimestamp = TryParseOuterTimestamp(root);
 
+                if (string.Equals(topType, "response_item", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (string.Equals(payloadType, "function_call", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var fnName = GetStringProp(payload, "name");
+                        if (!string.IsNullOrWhiteSpace(fnName) && InteractiveQuestionTools.Contains(fnName))
+                        {
+                            var callId = GetStringProp(payload, "call_id");
+                            if (string.Equals(fnName, "request_user_input_async", StringComparison.OrdinalIgnoreCase))
+                            {
+                                hasPendingAsyncQuestion = true;
+                                pendingSyncCallId = null;
+                            }
+                            else
+                            {
+                                pendingSyncCallId = callId ?? "pending";
+                            }
+
+                            pendingQuestionText = ExtractQuestionFromArguments(GetStringProp(payload, "arguments"));
+                            pendingQuestionTimeUtc = lineTimestamp ?? fileLastWriteUtc;
+                        }
+                    }
+                    else if (string.Equals(payloadType, "function_call_output", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var callId = GetStringProp(payload, "call_id");
+                        if (!string.IsNullOrWhiteSpace(pendingSyncCallId) &&
+                            string.Equals(callId, pendingSyncCallId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            var output = GetStringProp(payload, "output") ?? string.Empty;
+                            if (output.Contains("\"accepted\":true", StringComparison.OrdinalIgnoreCase) ||
+                                output.Contains("\"accepted\": true", StringComparison.OrdinalIgnoreCase))
+                            {
+                                hasPendingAsyncQuestion = true;
+                                pendingSyncCallId = null;
+                            }
+                            else
+                            {
+                                pendingSyncCallId = null;
+                                hasPendingAsyncQuestion = false;
+                                pendingQuestionText = null;
+                                pendingQuestionTimeUtc = null;
+                            }
+                        }
+                    }
+                    else if (string.Equals(payloadType, "message", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var role = GetStringProp(payload, "role");
+                        if (string.Equals(role, "user", StringComparison.OrdinalIgnoreCase))
+                        {
+                            // User replied (including <send_user_message_question_reply> or follow-up message).
+                            pendingSyncCallId = null;
+                            hasPendingAsyncQuestion = false;
+                            pendingQuestionText = null;
+                            pendingQuestionTimeUtc = null;
+                        }
+                    }
+
+                    continue;
+                }
+
+                if (!string.Equals(topType, "event_msg", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
                 switch (payloadType.ToLowerInvariant())
                 {
                     case "task_started":
@@ -598,6 +763,10 @@ public sealed class CodexTaskProvider : IAgentTaskProvider
                         eventTimeUtc = TryParseUnixProp(payload, "started_at") ?? lineTimestamp ?? eventTimeUtc;
                         reason = null;
                         errorMessage = null;
+                        pendingSyncCallId = null;
+                        hasPendingAsyncQuestion = false;
+                        pendingQuestionText = null;
+                        pendingQuestionTimeUtc = null;
                         break;
 
                     case "task_complete":
@@ -607,6 +776,7 @@ public sealed class CodexTaskProvider : IAgentTaskProvider
                         reason = null;
                         errorMessage = null;
                         lastAgentPreview = GetStringProp(payload, "last_agent_message") ?? lastAgentPreview;
+                        pendingSyncCallId = null;
                         break;
 
                     case "turn_aborted":
@@ -615,6 +785,10 @@ public sealed class CodexTaskProvider : IAgentTaskProvider
                         eventTimeUtc = TryParseUnixProp(payload, "completed_at") ?? lineTimestamp ?? eventTimeUtc;
                         reason = GetStringProp(payload, "reason");
                         errorMessage = GetStringProp(payload, "message") ?? GetStringProp(payload, "error");
+                        pendingSyncCallId = null;
+                        hasPendingAsyncQuestion = false;
+                        pendingQuestionText = null;
+                        pendingQuestionTimeUtc = null;
                         break;
 
                     case "error":
@@ -628,6 +802,8 @@ public sealed class CodexTaskProvider : IAgentTaskProvider
                             ?? GetStringProp(payload, "error")
                             ?? GetStringProp(payload, "detail")
                             ?? payloadType;
+                        pendingSyncCallId = null;
+                        hasPendingAsyncQuestion = false;
                         break;
                 }
             }
@@ -644,11 +820,62 @@ public sealed class CodexTaskProvider : IAgentTaskProvider
             FileLastWriteUtc: fileLastWriteUtc,
             Reason: reason,
             ErrorMessage: errorMessage,
-            LastAgentPreview: lastAgentPreview);
+            LastAgentPreview: lastAgentPreview,
+            HasPendingQuestion: !string.IsNullOrWhiteSpace(pendingSyncCallId) || hasPendingAsyncQuestion,
+            PendingQuestionText: pendingQuestionText,
+            PendingQuestionTimeUtc: pendingQuestionTimeUtc);
     }
+
+    private static string? ExtractQuestionFromArguments(string? argumentsJson)
+    {
+        if (string.IsNullOrWhiteSpace(argumentsJson))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(argumentsJson);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+
+            if (root.TryGetProperty("questions", out var questions) && questions.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in questions.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.Object)
+                    {
+                        var text = GetStringProp(item, "title")
+                            ?? GetStringProp(item, "question")
+                            ?? GetStringProp(item, "header");
+                        if (!string.IsNullOrWhiteSpace(text))
+                        {
+                            return text;
+                        }
+                    }
+                }
+            }
+
+            return GetStringProp(root, "question") ?? GetStringProp(root, "title");
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool IsWaitingReplyHook(HookEventRecord hook) =>
+        string.Equals(hook.EventName, "PermissionRequest", StringComparison.OrdinalIgnoreCase) ||
+        (string.Equals(hook.EventName, "PreToolUse", StringComparison.OrdinalIgnoreCase) &&
+         !string.IsNullOrWhiteSpace(hook.ToolName) &&
+         InteractiveQuestionTools.Contains(hook.ToolName));
 
     private static bool IsWorkingHookEvent(string? eventName) =>
         string.Equals(eventName, "UserPromptSubmit", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(eventName, "PostToolUse", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(eventName, "SessionStart", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(eventName, "PreInvocation", StringComparison.OrdinalIgnoreCase);
 
@@ -797,7 +1024,10 @@ public sealed class CodexTaskProvider : IAgentTaskProvider
         DateTimeOffset? FileLastWriteUtc,
         string? Reason,
         string? ErrorMessage,
-        string? LastAgentPreview)
+        string? LastAgentPreview,
+        bool HasPendingQuestion = false,
+        string? PendingQuestionText = null,
+        DateTimeOffset? PendingQuestionTimeUtc = null)
     {
         public static readonly RolloutState Unknown = new(CodexTurnPhase.Unknown, null, null, null, null, null, null);
     }

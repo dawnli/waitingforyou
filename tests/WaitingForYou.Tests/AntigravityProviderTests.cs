@@ -153,6 +153,78 @@ public sealed class AntigravityProviderTests : IDisposable
         Assert.Equal(1797319357, parsed.LastUserViewUtc!.Value.ToUnixTimeSeconds());
     }
 
+    [Fact]
+    public void CollectTasks_DetectsWaitingForReplyFromHookAndTranscript()
+    {
+        var now = new DateTimeOffset(2026, 12, 17, 9, 0, 0, TimeSpan.Zero);
+        CreateAntigravityDb(
+        [
+            ("conv-hook-ask", "Hook Question Task", "", now.AddMinutes(-1), "[\"file:///d%3A/repo/a\"]", "CASCADE_RUN_STATUS_RUNNING", 1, 0, ""),
+            ("conv-tx-ask", "Transcript Question Task", "", now.AddMinutes(-2), "[\"file:///d%3A/repo/b\"]", "CASCADE_RUN_STATUS_RUNNING", 1, 0, ""),
+            ("conv-answered", "Already Answered Task", "", now.AddMinutes(-1), "[\"file:///d%3A/repo/c\"]", "CASCADE_RUN_STATUS_RUNNING", 1, 0, ""),
+            ("conv-plan-wait", "Plan Review Task", "", now.AddMinutes(-3), "[\"file:///d%3A/repo/d\"]", "CASCADE_RUN_STATUS_IDLE", 0, 0, "")
+        ]);
+
+        WriteAnnotation("conv-plan-wait", now.AddMinutes(-10));
+
+        // Passive ask_question currently waiting for reply (GENERIC RUNNING right after ask_question)
+        WriteTranscript("conv-tx-ask",
+            """{"type":"USER_INPUT","status":"DONE"}""",
+            """{"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":"[{'name': 'ask_question', 'args': {'questions': '[{\"question\":\"Choose deployment target?\"}]'}}]"}""",
+            """{"type":"GENERIC","status":"RUNNING","content":"Created At: 2026-12-17"}""");
+
+        // Answered ask_question -> must return to Working, NOT WaitingForReply
+        WriteTranscript("conv-answered",
+            """{"type":"USER_INPUT","status":"DONE"}""",
+            """{"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":"[{'name': 'ask_question', 'args': {'questions': '[{\"question\":\"Old question\"}]'}}]"}""",
+            """{"type":"GENERIC","status":"DONE","content":"A1: Production"}""");
+
+        // Idle unviewed turn ending with RequestFeedback: true -> WaitingForReply
+        WriteTranscript("conv-plan-wait",
+            """{"type":"USER_INPUT","status":"DONE"}""",
+            """{"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":"[{'name': 'write_file', 'args': {'ArtifactMetadata': '{\"RequestFeedback\":true}'}}]"}""",
+            """{"type":"GENERIC","status":"DONE"}""",
+            """{"type":"PLANNER_RESPONSE","status":"DONE","content":"Please review the plan."}""");
+
+        var hooks = new Dictionary<string, HookEventRecord>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["antigravity:conv-hook-ask"] = new HookEventRecord
+            {
+                Agent = "antigravity",
+                TaskId = "conv-hook-ask",
+                EventName = "PreToolUse",
+                ToolName = "ask_question",
+                ToolCallId = "toolu_1",
+                PromptPreview = "Select public or private visibility?",
+                TimestampUtc = now.AddSeconds(-20)
+            }
+        };
+
+        var provider = new AntigravityTaskProvider(_paths);
+        var tasks = provider.CollectTasks(new TaskQueryContext
+        {
+            NowUtc = now,
+            LookbackWindow = TimeSpan.FromHours(24),
+            HookEvents = hooks,
+            ViewedState = new ViewedStateStore(_paths),
+            IsAntigravityProcessRunning = true
+        });
+
+        var hookAsk = tasks.Single(t => t.TaskId == "conv-hook-ask");
+        Assert.Equal(AgentTaskStatus.WaitingForReply, hookAsk.Status);
+        Assert.Contains("Select public or private", hookAsk.Detail);
+
+        var txAsk = tasks.Single(t => t.TaskId == "conv-tx-ask");
+        Assert.Equal(AgentTaskStatus.WaitingForReply, txAsk.Status);
+        Assert.Contains("Choose deployment target", txAsk.Detail);
+
+        var answered = tasks.Single(t => t.TaskId == "conv-answered");
+        Assert.Equal(AgentTaskStatus.Working, answered.Status);
+
+        var planWait = tasks.Single(t => t.TaskId == "conv-plan-wait");
+        Assert.Equal(AgentTaskStatus.WaitingForReply, planWait.Status);
+    }
+
     private void CreateAntigravityDb(
         IEnumerable<(string Id, string Title, string Preview, DateTimeOffset ModUtc, string Ws, string Status, int Nfi, int Killed, string Parent)> rows)
     {

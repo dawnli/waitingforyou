@@ -192,68 +192,89 @@
                     </StackPanel>
                 </DockPanel>
 
-                <!-- 3-Tier Priority Summary Strip: Failed -> CompletedUnviewed -> Working -->
+                <!-- 4-Tier Priority Summary Strip: WaitingForReply -> Failed -> CompletedUnviewed -> Working -->
                 <Grid Margin="12,0,12,8" MouseLeftButtonDown="DragArea_MouseLeftButtonDown">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="6" />
+                        <ColumnDefinition Width="5" />
                         <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="6" />
+                        <ColumnDefinition Width="5" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="5" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
 
-                    <!-- 1. 任务发起失败 -->
-                    <Border Grid.Column="0" Background="{StaticResource FailedBg}" CornerRadius="8" Padding="8,5">
+                    <!-- 1. 待回复（最高优先级） -->
+                    <Border Grid.Column="0" Background="{StaticResource WaitingReplyBg}" CornerRadius="8" Padding="6,5">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Right"
+                                       Text="{Binding WaitingForReplyCount}"
+                                       Foreground="{StaticResource WaitingReplyColor}"
+                                       FontSize="13"
+                                       FontWeight="Bold"
+                                       VerticalAlignment="Center" />
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Ellipse Width="5.5" Height="5.5" Fill="{StaticResource WaitingReplyColor}" Margin="0,0,4,0" />
+                                <TextBlock Text="待回复"
+                                           Foreground="#FFF5D0FE"
+                                           FontSize="10.5"
+                                           VerticalAlignment="Center" />
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+
+                    <!-- 2. 任务发起失败 -->
+                    <Border Grid.Column="2" Background="{StaticResource FailedBg}" CornerRadius="8" Padding="6,5">
                         <DockPanel>
                             <TextBlock DockPanel.Dock="Right"
                                        Text="{Binding FailedCount}"
                                        Foreground="{StaticResource FailedColor}"
-                                       FontSize="13.5"
+                                       FontSize="13"
                                        FontWeight="Bold"
                                        VerticalAlignment="Center" />
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <Ellipse Width="6" Height="6" Fill="{StaticResource FailedColor}" Margin="0,0,5,0" />
-                                <TextBlock Text="发起失败"
+                                <Ellipse Width="5.5" Height="5.5" Fill="{StaticResource FailedColor}" Margin="0,0,4,0" />
+                                <TextBlock Text="失败"
                                            Foreground="#FFFECDD3"
-                                           FontSize="11"
+                                           FontSize="10.5"
                                            VerticalAlignment="Center" />
                             </StackPanel>
                         </DockPanel>
                     </Border>
 
-                    <!-- 2. 已完成待查看 -->
-                    <Border Grid.Column="2" Background="{StaticResource CompletedBg}" CornerRadius="8" Padding="8,5">
+                    <!-- 3. 已完成待查看 -->
+                    <Border Grid.Column="4" Background="{StaticResource CompletedBg}" CornerRadius="8" Padding="6,5">
                         <DockPanel>
                             <TextBlock DockPanel.Dock="Right"
                                        Text="{Binding CompletedUnviewedCount}"
                                        Foreground="{StaticResource CompletedColor}"
-                                       FontSize="13.5"
+                                       FontSize="13"
                                        FontWeight="Bold"
                                        VerticalAlignment="Center" />
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <Ellipse Width="6" Height="6" Fill="{StaticResource CompletedColor}" Margin="0,0,5,0" />
+                                <Ellipse Width="5.5" Height="5.5" Fill="{StaticResource CompletedColor}" Margin="0,0,4,0" />
                                 <TextBlock Text="待查看"
                                            Foreground="#FFFDE68A"
-                                           FontSize="11"
+                                           FontSize="10.5"
                                            VerticalAlignment="Center" />
                             </StackPanel>
                         </DockPanel>
                     </Border>
 
-                    <!-- 3. 工作中 -->
-                    <Border Grid.Column="4" Background="{StaticResource WorkingBg}" CornerRadius="8" Padding="8,5">
+                    <!-- 4. 工作中 -->
+                    <Border Grid.Column="6" Background="{StaticResource WorkingBg}" CornerRadius="8" Padding="6,5">
                         <DockPanel>
                             <TextBlock DockPanel.Dock="Right"
                                        Text="{Binding WorkingCount}"
                                        Foreground="{StaticResource WorkingColor}"
-                                       FontSize="13.5"
+                                       FontSize="13"
                                        FontWeight="Bold"
                                        VerticalAlignment="Center" />
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <Ellipse Width="6" Height="6" Fill="{StaticResource WorkingColor}" Margin="0,0,5,0" />
+                                <Ellipse Width="5.5" Height="5.5" Fill="{StaticResource WorkingColor}" Margin="0,0,4,0" />
                                 <TextBlock Text="工作中"
                                            Foreground="#FFBAE6FD"
-                                           FontSize="11"
+                                           FontSize="10.5"
                                            VerticalAlignment="Center" />
                             </StackPanel>
                         </DockPanel>
@@ -412,14 +433,28 @@
 
                 <Border Height="1" Background="{StaticResource SubtleBorder}" Margin="12,0,12,8" />
 
-                <!-- Categorized Task List (Strictly Ordered: Failed -> CompletedUnviewed -> Working) -->
+                <!-- Categorized Task List (Strictly Ordered: WaitingForReply -> Failed -> CompletedUnviewed -> Working) -->
                 <ScrollViewer VerticalScrollBarVisibility="Auto"
                               HorizontalScrollBarVisibility="Disabled"
                               Height="{Binding TaskListHeight}"
                               MaxHeight="{Binding TaskListMaxHeight}"
                               Padding="12,0,10,2">
                     <StackPanel>
-                        <!-- SECTION 1: 任务发起失败 -->
+                        <!-- SECTION 1 (HIGHEST): 待回复 -->
+                        <StackPanel Visibility="{Binding HasWaitingForReply, Converter={StaticResource BoolToVis}}" Margin="0,0,0,6">
+                            <DockPanel Margin="2,0,2,6">
+                                <Border DockPanel.Dock="Right" Background="{StaticResource WaitingReplyBg}" CornerRadius="9" Padding="7,1">
+                                    <TextBlock Text="{Binding WaitingForReplyCount}" Foreground="{StaticResource WaitingReplyColor}" FontSize="10.5" FontWeight="Bold" />
+                                </Border>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Ellipse Width="7" Height="7" Fill="{StaticResource WaitingReplyColor}" Margin="0,0,6,0" />
+                                    <TextBlock Text="待回复" Foreground="{StaticResource WaitingReplyColor}" FontSize="12" FontWeight="SemiBold" />
+                                </StackPanel>
+                            </DockPanel>
+                            <ItemsControl ItemsSource="{Binding WaitingForReplyTasks}" ItemTemplate="{StaticResource TaskCardTemplate}" />
+                        </StackPanel>
+
+                        <!-- SECTION 2: 任务发起失败 -->
                         <StackPanel Visibility="{Binding HasFailed, Converter={StaticResource BoolToVis}}" Margin="0,0,0,6">
                             <DockPanel Margin="2,0,2,6">
                                 <Border DockPanel.Dock="Right" Background="{StaticResource FailedBg}" CornerRadius="9" Padding="7,1">
@@ -483,7 +518,7 @@
                                        FontSize="13"
                                        FontWeight="SemiBold"
                                        HorizontalAlignment="Center" />
-                            <TextBlock Text="当前没有失败、待查看或运行中的 AI 任务"
+                            <TextBlock Text="当前没有待回复、失败、待查看或运行中的 AI 任务"
                                        Foreground="{StaticResource TextSecondary}"
                                        FontSize="11.5"
                                        HorizontalAlignment="Center"
@@ -523,7 +558,7 @@
                 Padding="12,0,7,0"
                 MouseLeftButtonDown="Capsule_MouseLeftButtonDown"
                 Cursor="Hand"
-                ToolTip="拖动移动位置 · 双击或点击右侧按钮展开三分类看板">
+                ToolTip="拖动移动位置 · 双击或点击右侧按钮展开任务看板">
             <Border.Effect>
                 <DropShadowEffect BlurRadius="16" ShadowDepth="4" Opacity="0.5" Color="#FF020617" />
             </Border.Effect>
@@ -534,24 +569,32 @@
                          Fill="{Binding PrimaryStatusDotBrush}"
                          Margin="0,0,9,0" />
 
-                <!-- 1. 失败 -->
-                <Border Background="{StaticResource FailedBg}" CornerRadius="9" Padding="7,2" Margin="0,0,5,0">
+                <!-- 1. 待回复 -->
+                <Border Background="{StaticResource WaitingReplyBg}" CornerRadius="9" Padding="6,2" Margin="0,0,5,0">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="回 " Foreground="#FFF5D0FE" FontSize="11" />
+                        <TextBlock Text="{Binding WaitingForReplyCount}" Foreground="{StaticResource WaitingReplyColor}" FontSize="11.5" FontWeight="Bold" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 2. 失败 -->
+                <Border Background="{StaticResource FailedBg}" CornerRadius="9" Padding="6,2" Margin="0,0,5,0">
                     <StackPanel Orientation="Horizontal">
                         <TextBlock Text="失 " Foreground="#FFFECDD3" FontSize="11" />
                         <TextBlock Text="{Binding FailedCount}" Foreground="{StaticResource FailedColor}" FontSize="11.5" FontWeight="Bold" />
                     </StackPanel>
                 </Border>
 
-                <!-- 2. 待查看 -->
-                <Border Background="{StaticResource CompletedBg}" CornerRadius="9" Padding="7,2" Margin="0,0,5,0">
+                <!-- 3. 待查看 -->
+                <Border Background="{StaticResource CompletedBg}" CornerRadius="9" Padding="6,2" Margin="0,0,5,0">
                     <StackPanel Orientation="Horizontal">
                         <TextBlock Text="待 " Foreground="#FFFDE68A" FontSize="11" />
                         <TextBlock Text="{Binding CompletedUnviewedCount}" Foreground="{StaticResource CompletedColor}" FontSize="11.5" FontWeight="Bold" />
                     </StackPanel>
                 </Border>
 
-                <!-- 3. 工作中 -->
-                <Border Background="{StaticResource WorkingBg}" CornerRadius="9" Padding="7,2" Margin="0,0,6,0">
+                <!-- 4. 工作中 -->
+                <Border Background="{StaticResource WorkingBg}" CornerRadius="9" Padding="6,2" Margin="0,0,6,0">
                     <StackPanel Orientation="Horizontal">
                         <TextBlock Text="工 " Foreground="#FFBAE6FD" FontSize="11" />
                         <TextBlock Text="{Binding WorkingCount}" Foreground="{StaticResource WorkingColor}" FontSize="11.5" FontWeight="Bold" />
@@ -561,7 +604,7 @@
                 <Button Style="{StaticResource IconBtn}"
                         Content="⤢"
                         FontSize="12.5"
-                        ToolTip="展开三分类看板"
+                        ToolTip="展开任务看板"
                         Command="{Binding ToggleCollapseCommand}" />
             </StackPanel>
         </Border>

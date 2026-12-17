@@ -6,6 +6,7 @@ namespace WaitingForYou.App.ViewModels;
 
 public sealed class TaskCardViewModel
 {
+    private static readonly SolidColorBrush WaitingReplyAccentBrush = Freeze(WpfColor.FromRgb(0xE8, 0x79, 0xF9));
     private static readonly SolidColorBrush FailedAccentBrush = Freeze(WpfColor.FromRgb(0xFB, 0x71, 0x85));
     private static readonly SolidColorBrush CompletedAccentBrush = Freeze(WpfColor.FromRgb(0xFB, 0xBF, 0x24));
     private static readonly SolidColorBrush WorkingAccentBrush = Freeze(WpfColor.FromRgb(0x38, 0xBD, 0xF8));
@@ -15,6 +16,7 @@ public sealed class TaskCardViewModel
     private static readonly SolidColorBrush CodexBadgeBg = Freeze(WpfColor.FromArgb(0x2E, 0x34, 0xD3, 0x99));
     private static readonly SolidColorBrush CodexBadgeFg = Freeze(WpfColor.FromRgb(0x6E, 0xE7, 0xB7));
 
+    private static readonly SolidColorBrush WaitingReplyDetailFg = Freeze(WpfColor.FromRgb(0xF5, 0xD0, 0xFE));
     private static readonly SolidColorBrush FailedDetailFg = Freeze(WpfColor.FromRgb(0xFD, 0xA4, 0xAF));
     private static readonly SolidColorBrush WorkingDetailFg = Freeze(WpfColor.FromRgb(0x7D, 0xD3, 0xFC));
     private static readonly SolidColorBrush DefaultDetailFg = Freeze(WpfColor.FromRgb(0x94, 0xA3, 0xB8));
@@ -37,6 +39,7 @@ public sealed class TaskCardViewModel
 
     public SolidColorBrush AccentBrush => Model.Status switch
     {
+        AgentTaskStatus.WaitingForReply => WaitingReplyAccentBrush,
         AgentTaskStatus.Failed => FailedAccentBrush,
         AgentTaskStatus.CompletedUnviewed => CompletedAccentBrush,
         _ => WorkingAccentBrush
@@ -47,6 +50,7 @@ public sealed class TaskCardViewModel
 
     public SolidColorBrush DetailForeground => Model.Status switch
     {
+        AgentTaskStatus.WaitingForReply => WaitingReplyDetailFg,
         AgentTaskStatus.Failed => FailedDetailFg,
         AgentTaskStatus.Working => WorkingDetailFg,
         _ => DefaultDetailFg

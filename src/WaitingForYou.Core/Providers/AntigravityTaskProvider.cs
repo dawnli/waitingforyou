@@ -33,15 +33,33 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
         "TERMINAL_CUSTOM_HOOK"
     };
 
+    private static readonly HashSet<string> InteractiveReplyTools = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ask_question",
+        "request_user_input",
+        "request_user_input_async",
+        "ask_user",
+        "ask_user_question"
+    };
+
     private readonly AppPaths _paths;
     private readonly ConcurrentDictionary<string, CachedAnnotation> _annotationCache = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, CachedTranscriptCheck> _transcriptCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, CachedTranscriptState> _transcriptCache = new(StringComparer.OrdinalIgnoreCase);
 
     [GeneratedRegex(@"last_user_view_time\s*:\s*\{[^}]*seconds\s*:\s*(\d+)(?:[^}]*nanos\s*:\s*(\d+))?", RegexOptions.Compiled)]
     private static partial Regex ViewTimeRegex();
 
     [GeneratedRegex(@"title\s*:\s*""((?:\\.|[^""\\])*)""", RegexOptions.Compiled)]
     private static partial Regex AnnotationTitleRegex();
+
+    [GeneratedRegex(@"['""]name['""]\s*:\s*['""](ask_question|request_user_input|request_user_input_async|ask_user|ask_user_question)['""]", RegexOptions.Compiled | RegexOptions.IgnoreCase)]
+    private static partial Regex InteractiveToolCallRegex();
+
+    [GeneratedRegex(@"(?:""|\\""|')(?:question|title)(?:""|\\""|')\s*:\s*(?:""|\\""|')([^""'\\]{2,200})", RegexOptions.Compiled | RegexOptions.IgnoreCase)]
+    private static partial Regex QuestionPromptRegex();
+
+    [GeneratedRegex(@"(?:""|\\""|')RequestFeedback(?:""|\\""|')\s*:\s*(?:true|True)", RegexOptions.Compiled)]
+    private static partial Regex RequestFeedbackTrueRegex();
 
     public AntigravityTaskProvider(AppPaths paths)
     {
@@ -121,9 +139,17 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
             row.ConversationId);
         var matchHint = !string.IsNullOrWhiteSpace(rawTitle) ? rawTitle : title;
 
+        var dbWaiting = row.Status.Contains("WAITING", StringComparison.OrdinalIgnoreCase);
         var dbRunning =
+            dbWaiting ||
             string.Equals(row.Status, "CASCADE_RUN_STATUS_RUNNING", StringComparison.OrdinalIgnoreCase) ||
             row.NotFullyIdle;
+
+        var hookIsWaitingReply =
+            hook is not null &&
+            IsWaitingReplyHook(hook) &&
+            (dbRunning || hook.TimestampUtc >= row.LastModifiedUtc - HookPrecedenceGrace) &&
+            (context.NowUtc - hook.TimestampUtc) < TimeSpan.FromHours(12);
 
         var hookIsWorking =
             hook is not null &&
@@ -131,30 +157,64 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
             hook.TimestampUtc > row.LastModifiedUtc &&
             (context.NowUtc - hook.TimestampUtc) < TimeSpan.FromSeconds(45);
 
-        if (dbRunning || hookIsWorking)
+        if (dbRunning || hookIsWorking || hookIsWaitingReply)
         {
-            var effectiveUpdated = hookIsWorking && hook is not null && hook.TimestampUtc > row.LastModifiedUtc
+            var effectiveUpdated = hook is not null && hook.TimestampUtc > row.LastModifiedUtc
                 ? hook.TimestampUtc
                 : row.LastModifiedUtc;
 
-            var detail = !string.Equals(row.Status, "CASCADE_RUN_STATUS_RUNNING", StringComparison.OrdinalIgnoreCase) && row.NotFullyIdle
-                ? "子代理 / 后台任务执行中"
-                : "正在处理任务...";
+            // Highest priority: check whether a choice/question card is currently popped up waiting for reply.
+            var waitingFromHook = hookIsWaitingReply && hook is not null;
+            var transcriptTail = !waitingFromHook && !dbWaiting
+                ? InspectTranscriptTail(row.ConversationId, hook?.TranscriptPath)
+                : TranscriptTailState.Empty;
 
-            return new AgentTaskItem
+            if ((dbWaiting || waitingFromHook || transcriptTail.IsWaitingForReply) &&
+                !context.ViewedState.IsViewed(taskKey, effectiveUpdated))
             {
-                Agent = AgentKind.Antigravity,
-                TaskId = row.ConversationId,
-                Status = AgentTaskStatus.Working,
-                Title = title,
-                WorkspaceName = workspaceName,
-                WorkspacePath = workspacePath,
-                Detail = detail,
-                UpdatedAtUtc = effectiveUpdated,
-                StartedAtUtc = row.LastUserInputUtc ?? effectiveUpdated,
-                Source = hook is not null ? "Hook+DB" : "DB",
-                WindowMatchHint = matchHint
-            };
+                var prompt = !string.IsNullOrWhiteSpace(hook?.PromptPreview)
+                    ? hook.PromptPreview
+                    : transcriptTail.WaitingPrompt;
+
+                return new AgentTaskItem
+                {
+                    Agent = AgentKind.Antigravity,
+                    TaskId = row.ConversationId,
+                    Status = AgentTaskStatus.WaitingForReply,
+                    Title = title,
+                    WorkspaceName = workspaceName,
+                    WorkspacePath = workspacePath,
+                    Detail = !string.IsNullOrWhiteSpace(prompt)
+                        ? $"等待选择：{TextSanitizer.Truncate(prompt, 92)}"
+                        : "弹出选项卡，等待回复",
+                    UpdatedAtUtc = effectiveUpdated,
+                    StartedAtUtc = row.LastUserInputUtc ?? effectiveUpdated,
+                    Source = waitingFromHook ? "Hook+DB" : "DB+Transcript",
+                    WindowMatchHint = matchHint
+                };
+            }
+
+            if (dbRunning || hookIsWorking)
+            {
+                var detail = !string.Equals(row.Status, "CASCADE_RUN_STATUS_RUNNING", StringComparison.OrdinalIgnoreCase) && row.NotFullyIdle
+                    ? "子代理 / 后台任务执行中"
+                    : "正在处理任务...";
+
+                return new AgentTaskItem
+                {
+                    Agent = AgentKind.Antigravity,
+                    TaskId = row.ConversationId,
+                    Status = AgentTaskStatus.Working,
+                    Title = title,
+                    WorkspaceName = workspaceName,
+                    WorkspacePath = workspacePath,
+                    Detail = detail,
+                    UpdatedAtUtc = effectiveUpdated,
+                    StartedAtUtc = row.LastUserInputUtc ?? effectiveUpdated,
+                    Source = hook is not null ? "Hook+DB" : "DB",
+                    WindowMatchHint = matchHint
+                };
+            }
         }
 
         // Idle conversation: determine effective completion time and check strict viewed rules.
@@ -244,8 +304,8 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
             };
         }
 
-        var transcriptFailure = CheckTranscriptTailFailure(row.ConversationId, hook?.TranscriptPath);
-        if (transcriptFailure.IsFailed)
+        var transcriptState = InspectTranscriptTail(row.ConversationId, hook?.TranscriptPath);
+        if (transcriptState.IsFailed)
         {
             return new AgentTaskItem
             {
@@ -255,9 +315,27 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
                 Title = title,
                 WorkspaceName = workspaceName,
                 WorkspacePath = workspacePath,
-                Detail = !string.IsNullOrWhiteSpace(transcriptFailure.ErrorMessage)
-                    ? TextSanitizer.Truncate(transcriptFailure.ErrorMessage, 110)
+                Detail = !string.IsNullOrWhiteSpace(transcriptState.ErrorMessage)
+                    ? TextSanitizer.Truncate(transcriptState.ErrorMessage, 110)
                     : "任务执行出错，请查看详情",
+                UpdatedAtUtc = effectiveTimeUtc,
+                StartedAtUtc = row.LastUserInputUtc,
+                Source = "DB+Transcript",
+                WindowMatchHint = matchHint
+            };
+        }
+
+        if (transcriptState.HasPendingArtifactFeedback)
+        {
+            return new AgentTaskItem
+            {
+                Agent = AgentKind.Antigravity,
+                TaskId = row.ConversationId,
+                Status = AgentTaskStatus.WaitingForReply,
+                Title = title,
+                WorkspaceName = workspaceName,
+                WorkspacePath = workspacePath,
+                Detail = "方案等待确认 / 点击 Proceed 回复",
                 UpdatedAtUtc = effectiveTimeUtc,
                 StartedAtUtc = row.LastUserInputUtc,
                 Source = "DB+Transcript",
@@ -300,6 +378,32 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
         var workspacePath = TextSanitizer.NormalizeWorkspacePath(hook.WorkspacePath);
         var workspaceName = TextSanitizer.ExtractWorkspaceName(workspacePath);
         var title = TextSanitizer.CleanTitle(hook.Title ?? annotation.Title, hook.LastUserInput, hook.TaskId);
+
+        if (IsWaitingReplyHook(hook))
+        {
+            if (context.NowUtc - hook.TimestampUtc > TimeSpan.FromHours(12) ||
+                context.ViewedState.IsViewed(taskKey, hook.TimestampUtc))
+            {
+                return null;
+            }
+
+            return new AgentTaskItem
+            {
+                Agent = AgentKind.Antigravity,
+                TaskId = hook.TaskId,
+                Status = AgentTaskStatus.WaitingForReply,
+                Title = title,
+                WorkspaceName = workspaceName,
+                WorkspacePath = workspacePath,
+                Detail = !string.IsNullOrWhiteSpace(hook.PromptPreview)
+                    ? $"等待选择：{TextSanitizer.Truncate(hook.PromptPreview, 92)}"
+                    : "弹出选项卡，等待回复",
+                UpdatedAtUtc = hook.TimestampUtc,
+                StartedAtUtc = hook.TimestampUtc,
+                Source = "Hook",
+                WindowMatchHint = title
+            };
+        }
 
         if (IsWorkingHookEvent(hook.EventName))
         {
@@ -555,7 +659,7 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
         return new AnnotationInfo(title, lastViewUtc);
     }
 
-    public TranscriptFailureCheck CheckTranscriptTailFailure(string conversationId, string? explicitPath = null)
+    public TranscriptTailState InspectTranscriptTail(string conversationId, string? explicitPath = null)
     {
         var path = !string.IsNullOrWhiteSpace(explicitPath) && File.Exists(explicitPath)
             ? explicitPath
@@ -563,7 +667,7 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
 
         if (!File.Exists(path))
         {
-            return TranscriptFailureCheck.NotFailed;
+            return TranscriptTailState.Empty;
         }
 
         try
@@ -578,27 +682,26 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
 
             var tail = ReadTailText(path, TranscriptTailBytes);
             var parsed = AnalyzeTranscriptTail(tail);
-            _transcriptCache[path] = new CachedTranscriptCheck(info.LastWriteTimeUtc, info.Length, parsed);
+            _transcriptCache[path] = new CachedTranscriptState(info.LastWriteTimeUtc, info.Length, parsed);
             return parsed;
         }
         catch
         {
-            return TranscriptFailureCheck.NotFailed;
+            return TranscriptTailState.Empty;
         }
     }
 
-    public static TranscriptFailureCheck AnalyzeTranscriptTail(string tailText)
+    public static TranscriptTailState AnalyzeTranscriptTail(string tailText)
     {
         if (string.IsNullOrWhiteSpace(tailText))
         {
-            return TranscriptFailureCheck.NotFailed;
+            return TranscriptTailState.Empty;
         }
 
         var lines = tailText.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        var sawTerminalError = false;
-        string? terminalErrorMessage = null;
+        var recentSteps = new List<(string? Type, string? Status, string? ToolCalls, string? Error, string? Message)>();
 
-        // Walk backwards until the start of the latest user turn.
+        // Collect meaningful steps in the latest user turn (newest first).
         for (var i = lines.Length - 1; i >= 0; i--)
         {
             var line = lines[i].Trim();
@@ -624,31 +727,24 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
                     break;
                 }
 
-                if (string.Equals(type, "PLANNER_RESPONSE", StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(status, "DONE", StringComparison.OrdinalIgnoreCase))
+                string? toolCalls = null;
+                if (root.TryGetProperty("tool_calls", out var tcProp))
                 {
-                    // The latest turn completed with a normal planner response.
-                    return TranscriptFailureCheck.NotFailed;
+                    toolCalls = tcProp.ValueKind == JsonValueKind.String ? tcProp.GetString() : tcProp.GetRawText();
                 }
 
-                if (string.Equals(status, "ERROR", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(type, "ERROR_MESSAGE", StringComparison.OrdinalIgnoreCase))
-                {
-                    sawTerminalError = true;
-                    if (root.TryGetProperty("error", out var errProp) && errProp.ValueKind == JsonValueKind.String)
-                    {
-                        terminalErrorMessage = errProp.GetString();
-                    }
-                    else if (root.TryGetProperty("message", out var msgProp) && msgProp.ValueKind == JsonValueKind.String)
-                    {
-                        terminalErrorMessage = msgProp.GetString();
-                    }
+                var error = root.TryGetProperty("error", out var errProp) && errProp.ValueKind == JsonValueKind.String
+                    ? errProp.GetString()
+                    : null;
+                var message = root.TryGetProperty("message", out var msgProp) && msgProp.ValueKind == JsonValueKind.String
+                    ? msgProp.GetString()
+                    : null;
 
+                recentSteps.Add((type, status, toolCalls, error, message));
+                if (recentSteps.Count >= 12)
+                {
                     break;
                 }
-
-                // Any other non-error terminal step means the turn didn't end in an unhandled error.
-                break;
             }
             catch
             {
@@ -656,13 +752,88 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
             }
         }
 
-        return sawTerminalError
-            ? new TranscriptFailureCheck(true, terminalErrorMessage)
-            : TranscriptFailureCheck.NotFailed;
+        if (recentSteps.Count == 0)
+        {
+            return TranscriptTailState.Empty;
+        }
+
+        var latest = recentSteps[0];
+
+        // 1. Explicit waiting/pending status on the latest step.
+        if (!string.IsNullOrWhiteSpace(latest.Status) &&
+            (latest.Status.Contains("WAIT", StringComparison.OrdinalIgnoreCase) ||
+             latest.Status.Contains("PEND", StringComparison.OrdinalIgnoreCase)))
+        {
+            return new TranscriptTailState(true, ExtractQuestionPrompt(latest.ToolCalls), false, false, null);
+        }
+
+        // 2. Active ask_question / request_user_input choice card:
+        //    - Either latest step is PLANNER_RESPONSE invoking ask_question (tool step not completed yet),
+        //    - Or latest step is GENERIC with status=RUNNING right after a PLANNER_RESPONSE invoking ask_question.
+        if (string.Equals(latest.Type, "PLANNER_RESPONSE", StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(latest.ToolCalls) &&
+            InteractiveToolCallRegex().IsMatch(latest.ToolCalls))
+        {
+            return new TranscriptTailState(true, ExtractQuestionPrompt(latest.ToolCalls), false, false, null);
+        }
+
+        if (string.Equals(latest.Type, "GENERIC", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(latest.Status, "RUNNING", StringComparison.OrdinalIgnoreCase) &&
+            recentSteps.Count >= 2 &&
+            string.Equals(recentSteps[1].Type, "PLANNER_RESPONSE", StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(recentSteps[1].ToolCalls) &&
+            InteractiveToolCallRegex().IsMatch(recentSteps[1].ToolCalls))
+        {
+            return new TranscriptTailState(true, ExtractQuestionPrompt(recentSteps[1].ToolCalls), false, false, null);
+        }
+
+        // 3. Plan / artifact RequestFeedback=true awaiting Proceed confirmation at end of turn.
+        var hasPendingFeedback = false;
+        if (string.Equals(latest.Type, "PLANNER_RESPONSE", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(latest.Status, "DONE", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var step in recentSteps.Take(4))
+            {
+                if (!string.IsNullOrWhiteSpace(step.ToolCalls) && RequestFeedbackTrueRegex().IsMatch(step.ToolCalls))
+                {
+                    hasPendingFeedback = true;
+                    break;
+                }
+            }
+
+            return new TranscriptTailState(false, null, hasPendingFeedback, false, null);
+        }
+
+        // 4. Terminal unhandled error (no subsequent PLANNER_RESPONSE DONE).
+        if (string.Equals(latest.Status, "ERROR", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(latest.Type, "ERROR_MESSAGE", StringComparison.OrdinalIgnoreCase))
+        {
+            return new TranscriptTailState(false, null, false, true, latest.Error ?? latest.Message);
+        }
+
+        return TranscriptTailState.Empty;
     }
+
+    private static string? ExtractQuestionPrompt(string? toolCalls)
+    {
+        if (string.IsNullOrWhiteSpace(toolCalls))
+        {
+            return null;
+        }
+
+        var match = QuestionPromptRegex().Match(toolCalls);
+        return match.Success ? match.Groups[1].Value.Trim() : null;
+    }
+
+    private static bool IsWaitingReplyHook(HookEventRecord hook) =>
+        (string.Equals(hook.EventName, "PreToolUse", StringComparison.OrdinalIgnoreCase) &&
+         !string.IsNullOrWhiteSpace(hook.ToolName) &&
+         InteractiveReplyTools.Contains(hook.ToolName)) ||
+        string.Equals(hook.EventName, "PermissionRequest", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsWorkingHookEvent(string? eventName) =>
         string.Equals(eventName, "PreInvocation", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(eventName, "PostToolUse", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(eventName, "SessionStart", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsHookFailure(HookEventRecord hook) =>
@@ -745,11 +916,16 @@ public sealed partial class AntigravityTaskProvider : IAgentTaskProvider
         public static readonly AnnotationInfo Empty = new(null, null);
     }
 
-    public sealed record TranscriptFailureCheck(bool IsFailed, string? ErrorMessage)
+    public sealed record TranscriptTailState(
+        bool IsWaitingForReply,
+        string? WaitingPrompt,
+        bool HasPendingArtifactFeedback,
+        bool IsFailed,
+        string? ErrorMessage)
     {
-        public static readonly TranscriptFailureCheck NotFailed = new(false, null);
+        public static readonly TranscriptTailState Empty = new(false, null, false, false, null);
     }
 
     private sealed record CachedAnnotation(DateTime LastWriteUtc, long Length, AnnotationInfo Value);
-    private sealed record CachedTranscriptCheck(DateTime LastWriteUtc, long Length, TranscriptFailureCheck Result);
+    private sealed record CachedTranscriptState(DateTime LastWriteUtc, long Length, TranscriptTailState Result);
 }

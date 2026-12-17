@@ -24,13 +24,14 @@ public sealed class AggregatorAndHookTests : IDisposable
     }
 
     [Fact]
-    public void Aggregator_OrdersStrictlyFailedThenCompletedThenWorking()
+    public void Aggregator_OrdersStrictlyWaitingForReplyThenFailedThenCompletedThenWorking()
     {
         var now = DateTimeOffset.UtcNow;
         var fakeAgy = new FakeProvider(AgentKind.Antigravity,
         [
             new AgentTaskItem { Agent = AgentKind.Antigravity, TaskId = "a-work", Status = AgentTaskStatus.Working, Title = "Working AGY", UpdatedAtUtc = now },
-            new AgentTaskItem { Agent = AgentKind.Antigravity, TaskId = "a-done", Status = AgentTaskStatus.CompletedUnviewed, Title = "Done AGY", UpdatedAtUtc = now.AddMinutes(-1) }
+            new AgentTaskItem { Agent = AgentKind.Antigravity, TaskId = "a-done", Status = AgentTaskStatus.CompletedUnviewed, Title = "Done AGY", UpdatedAtUtc = now.AddMinutes(-1) },
+            new AgentTaskItem { Agent = AgentKind.Antigravity, TaskId = "a-wait", Status = AgentTaskStatus.WaitingForReply, Title = "Waiting AGY", UpdatedAtUtc = now.AddMinutes(-3) }
         ]);
         var fakeCodex = new FakeProvider(AgentKind.Codex,
         [
@@ -40,12 +41,15 @@ public sealed class AggregatorAndHookTests : IDisposable
         using var svc = new TaskAggregatorService(_paths, new AppSettings(), providers: [fakeAgy, fakeCodex]);
         var snap = svc.CollectSnapshot(now);
 
+        Assert.Equal(1, snap.WaitingForReplyCount);
         Assert.Equal(1, snap.FailedCount);
         Assert.Equal(1, snap.CompletedUnviewedCount);
         Assert.Equal(1, snap.WorkingCount);
 
         var ordered = snap.AllOrdered().Select(t => t.Status).ToList();
-        Assert.Equal([AgentTaskStatus.Failed, AgentTaskStatus.CompletedUnviewed, AgentTaskStatus.Working], ordered);
+        Assert.Equal(
+            [AgentTaskStatus.WaitingForReply, AgentTaskStatus.Failed, AgentTaskStatus.CompletedUnviewed, AgentTaskStatus.Working],
+            ordered);
     }
 
     [Fact]
@@ -85,6 +89,27 @@ public sealed class AggregatorAndHookTests : IDisposable
         Assert.Equal("codex:th-999", codex!.Key);
         Assert.Equal("UserPromptSubmit", codex.EventName);
         Assert.Equal("Fix unit tests", codex.LastUserInput);
+
+        var preToolJson = """
+            {
+              "conversationId": "ask-456",
+              "hookEventName": "PreToolUse",
+              "toolCall": {
+                "id": "toolu_42",
+                "name": "ask_question",
+                "args": {
+                  "questions": [{"question": "Choose build configuration?", "options": ["Debug", "Release"]}]
+                }
+              }
+            }
+            """;
+
+        var preTool = Program.ParsePayload("antigravity", preToolJson);
+        Assert.NotNull(preTool);
+        Assert.Equal("PreToolUse", preTool!.EventName);
+        Assert.Equal("ask_question", preTool.ToolName);
+        Assert.Equal("toolu_42", preTool.ToolCallId);
+        Assert.Equal("Choose build configuration?", preTool.PromptPreview);
     }
 
     [Fact]
@@ -103,6 +128,9 @@ public sealed class AggregatorAndHookTests : IDisposable
         Assert.Contains("custom-lint", afterInstall);
         Assert.Contains("waitingforyou", afterInstall);
         Assert.Contains("PreInvocation", afterInstall);
+        Assert.Contains("PreToolUse", afterInstall);
+        Assert.Contains("PostToolUse", afterInstall);
+        Assert.Contains("ask_question", afterInstall);
         Assert.Contains("Stop", afterInstall);
 
         installer.UninstallAntigravityHook();
